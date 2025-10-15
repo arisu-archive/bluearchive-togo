@@ -1,0 +1,361 @@
+package types
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Mapper handles C# to Go type conversion
+type Mapper struct {
+	registry          *Registry
+	namespaceMappings map[string]string // C# namespace -> Go import path
+	importAliases     map[string]string // Go import path -> alias
+}
+
+// NewMapper creates a new type mapper
+func NewMapper(registry *Registry, namespaceMappings map[string]string, importAliases map[string]string) *Mapper {
+	if importAliases == nil {
+		importAliases = make(map[string]string)
+	}
+	return &Mapper{
+		registry:          registry,
+		namespaceMappings: namespaceMappings,
+		importAliases:     importAliases,
+	}
+}
+
+// MapType converts a C# type string to Go type string
+// currentClass: the name of the class currently being processed (for nested type resolution)
+func (m *Mapper) MapType(csType string, currentNamespace string) (goType string, imports []string, err error) {
+	return m.MapTypeWithContext(csType, currentNamespace, "")
+}
+
+// MapTypeWithContext converts a C# type string to Go type string with parent class context
+func (m *Mapper) MapTypeWithContext(csType string, currentNamespace string, currentClass string) (goType string, imports []string, err error) {
+	csType = strings.TrimSpace(csType)
+
+	// Handle nullable types: T? -> *T
+	if strings.HasSuffix(csType, "?") {
+		elemType := strings.TrimSuffix(csType, "?")
+		elemGoType, elemImports, err := m.MapTypeWithContext(elemType, currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, err
+		}
+		return "*" + elemGoType, elemImports, nil
+	}
+
+	// Handle arrays: T[] -> []T
+	if strings.HasSuffix(csType, "[]") {
+		elemType := strings.TrimSuffix(csType, "[]")
+		elemGoType, elemImports, err := m.MapTypeWithContext(elemType, currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, err
+		}
+		return "[]" + elemGoType, elemImports, nil
+	}
+
+	// Handle generics: List<T>, Dictionary<K,V>, etc.
+	if strings.Contains(csType, "<") {
+		return m.mapGenericType(csType, currentNamespace, currentClass)
+	}
+
+	// Handle primitive types
+	if goType, ok := primitiveTypeMap[csType]; ok {
+		// Check if we need to import "time"
+		if goType == "time.Time" || goType == "time.Duration" {
+			return goType, []string{"time"}, nil
+		}
+		return goType, nil, nil
+	}
+
+	// Handle custom types (classes, interfaces, enums)
+	return m.mapCustomType(csType, currentNamespace, currentClass)
+}
+
+// mapGenericType handles generic types like List<T>, Dictionary<K,V>
+func (m *Mapper) mapGenericType(csType string, currentNamespace string, currentClass string) (string, []string, error) {
+	// Extract generic type name and arguments
+	genericMatch := regexp.MustCompile(`^(\w+)<(.+)>$`).FindStringSubmatch(csType)
+	if len(genericMatch) != 3 {
+		return "", nil, fmt.Errorf("failed to parse generic type: %s", csType)
+	}
+
+	genericName := genericMatch[1]
+	argsStr := genericMatch[2]
+
+	// Parse generic arguments (handle nested generics)
+	args, err := m.parseGenericArgs(argsStr)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to parse generic arguments in '%s': %w", csType, err)
+	}
+
+	// Map generic type
+	allImports := make([]string, 0)
+
+	switch genericName {
+	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection", "KeyedCollection":
+		if len(args) == 1 {
+			// Single argument collection
+			elemType, elemImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+			if err != nil {
+				return "", nil, err
+			}
+			allImports = append(allImports, elemImports...)
+			return "[]" + elemType, allImports, nil
+		} else if len(args) == 2 && genericName == "KeyedCollection" {
+			// KeyedCollection<TKey, TValue> - map to slice of values (keys are typically derived from values)
+			valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
+			if err != nil {
+				return "", nil, err
+			}
+			allImports = append(allImports, valueImports...)
+			return "[]" + valueType, allImports, nil
+		} else {
+			return "", nil, fmt.Errorf("expected 1 or 2 type arguments for %s, got %d", genericName, len(args))
+		}
+
+	case "Dictionary", "IDictionary", "IReadOnlyDictionary":
+		if len(args) != 2 {
+			return "", nil, fmt.Errorf("expected 2 type arguments for %s, got %d", genericName, len(args))
+		}
+		keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
+		}
+		valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to map %s value type ('%s'): %w", genericName, args[1], err)
+		}
+		allImports = append(allImports, keyImports...)
+		allImports = append(allImports, valueImports...)
+		return fmt.Sprintf("map[%s]%s", keyType, valueType), allImports, nil
+
+	case "KeyValuePair":
+		// KeyValuePair<K,V> -> Generate a proper struct type
+		if len(args) != 2 {
+			return "", nil, fmt.Errorf("expected 2 type arguments for KeyValuePair, got %d", len(args))
+		}
+		keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, err
+		}
+		valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, err
+		}
+		allImports = append(allImports, keyImports...)
+		allImports = append(allImports, valueImports...)
+		// Return as struct literal type
+		return fmt.Sprintf("struct { Key %s; Value %s }", keyType, valueType), allImports, nil
+
+	case "Nullable":
+		if len(args) != 1 {
+			return "", nil, fmt.Errorf("expected 1 type argument for Nullable, got %d", len(args))
+		}
+		elemType, elemImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, err
+		}
+		allImports = append(allImports, elemImports...)
+		return "*" + elemType, allImports, nil
+
+	case "TypedJsonWrapper":
+		// TypedJsonWrapper<T> is just a wrapper - unwrap and use inner type directly
+		if len(args) != 1 {
+			return "", nil, fmt.Errorf("expected 1 type argument for TypedJsonWrapper, got %d", len(args))
+		}
+		// Simply return the inner type
+		return m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+
+	case "ValueTuple", "Tuple":
+		// ValueTuple<T1, T2, ...> or Tuple<T1, T2, ...> -> Generate struct with Item1, Item2, etc.
+		if len(args) == 0 {
+			return "", nil, fmt.Errorf("ValueTuple/Tuple requires at least 1 type argument")
+		}
+		var fields []string
+		for i, arg := range args {
+			fieldType, fieldImports, err := m.MapTypeWithContext(arg, currentNamespace, currentClass)
+			if err != nil {
+				return "", nil, fmt.Errorf("failed to map %s type argument %d ('%s'): %w", genericName, i+1, arg, err)
+			}
+			allImports = append(allImports, fieldImports...)
+			fields = append(fields, fmt.Sprintf("Item%d %s", i+1, fieldType))
+		}
+		return fmt.Sprintf("struct { %s }", strings.Join(fields, "; ")), allImports, nil
+
+	default:
+		// Unknown generic type - drop type parameters
+		// E.g., GenericClass<T1, T2> -> GenericClass
+		return m.mapCustomType(genericName, currentNamespace, currentClass)
+	}
+}
+
+// parseGenericArgs parses generic type arguments, handling nested generics
+func (m *Mapper) parseGenericArgs(argsStr string) ([]string, error) {
+	args := make([]string, 0)
+	depth := 0
+	current := strings.Builder{}
+
+	for _, ch := range argsStr {
+		switch ch {
+		case '<':
+			depth++
+			current.WriteRune(ch)
+		case '>':
+			depth--
+			current.WriteRune(ch)
+		case ',':
+			if depth == 0 {
+				args = append(args, strings.TrimSpace(current.String()))
+				current.Reset()
+			} else {
+				current.WriteRune(ch)
+			}
+		default:
+			current.WriteRune(ch)
+		}
+	}
+
+	if current.Len() > 0 {
+		args = append(args, strings.TrimSpace(current.String()))
+	}
+
+	if depth != 0 {
+		return nil, fmt.Errorf("unbalanced angle brackets in generic arguments: %s", argsStr)
+	}
+
+	return args, nil
+}
+
+// mapCustomType handles user-defined types (classes, interfaces, structs, enums)
+func (m *Mapper) mapCustomType(typeName string, currentNamespace string, currentClass string) (string, []string, error) {
+	// Check if it's a generic type parameter (single uppercase letter like T, K, V, TKey, TValue)
+	if m.isGenericTypeParameter(typeName) {
+		return "", nil, fmt.Errorf("generic type parameter '%s' cannot be resolved without concrete type", typeName)
+	}
+
+	// Check if it's a fully qualified name (contains dot)
+	if strings.Contains(typeName, ".") {
+		// Try direct lookup first
+		if class, exists := m.registry.Lookup(typeName); exists {
+			// Found with exact key
+			if class.Namespace != "" {
+				if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
+					packageName := m.extractPackageName(importPath)
+					return packageName + "." + class.Name, []string{importPath}, nil
+				}
+			}
+			return class.Name, nil, nil
+		}
+	}
+
+	// If we have a current class context, check for nested types first
+	// E.g., if we're in "HexLocation" and see "Direction", check for "HexLocation_Direction"
+	if currentClass != "" {
+		nestedTypeName := currentClass + "_" + typeName
+		if class, err := m.registry.LookupByName(nestedTypeName, currentNamespace); err == nil {
+			// Found as nested type!
+			if class.Namespace != "" {
+				if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
+					packageName := m.getPackageNameOrAlias(importPath)
+					return packageName + "." + class.Name, []string{importPath}, nil
+				}
+			}
+			return class.Name, nil, nil
+		}
+	}
+
+	// Lookup type in registry using name-based search
+	class, err := m.registry.LookupByName(typeName, currentNamespace)
+	if err != nil {
+		return "", nil, fmt.Errorf("type '%s' not found: %w", typeName, err)
+	}
+
+	// Check if type's namespace has a mapping
+	if class.Namespace != "" {
+		if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
+			// Type is in a mapped package - add qualifier
+			packageName := m.getPackageNameOrAlias(importPath)
+			qualifiedType := packageName + "." + class.Name
+			return qualifiedType, []string{importPath}, nil
+		}
+	}
+
+	// Type is in the same package (no mapping) - no qualifier needed
+	return class.Name, nil, nil
+}
+
+// getPackageNameOrAlias returns the alias if defined, otherwise extracts package name from import path
+func (m *Mapper) getPackageNameOrAlias(importPath string) string {
+	if alias, hasAlias := m.importAliases[importPath]; hasAlias {
+		return alias
+	}
+	return m.extractPackageName(importPath)
+}
+
+// GetAlias returns the alias for the given import path, or empty string if no alias is defined
+func (m *Mapper) GetAlias(importPath string) string {
+	return m.importAliases[importPath]
+}
+
+// isGenericTypeParameter checks if a type name looks like a generic parameter
+func (m *Mapper) isGenericTypeParameter(typeName string) bool {
+	// Only single uppercase letters are generic parameters: T, K, V, etc.
+	if len(typeName) == 1 && typeName[0] >= 'A' && typeName[0] <= 'Z' {
+		return true
+	}
+	// Common .NET generic parameter names (but be conservative)
+	switch typeName {
+	case "TKey", "TValue", "TResult", "TSource", "TElement":
+		return true
+	}
+	return false
+}
+
+// extractPackageName extracts the package name from an import path
+// E.g., "github.com/user/repo/db_model" -> "db_model"
+// E.g., "github.com/arisu-archive/arona-flatbuffers" -> "flatbuffer"
+func (m *Mapper) extractPackageName(importPath string) string {
+	parts := strings.Split(importPath, "/")
+	packageName := parts[len(parts)-1]
+
+	// Handle hyphens - use last segment after hyphen as package name
+	// E.g., "arona-flatbuffer" -> "flatbuffer"
+	if strings.Contains(packageName, "-") {
+		hyphenParts := strings.Split(packageName, "-")
+		packageName = hyphenParts[len(hyphenParts)-1]
+	}
+
+	return packageName
+}
+
+// primitiveTypeMap maps C# primitive types to Go types
+var primitiveTypeMap = map[string]string{
+	"int":             "int32",
+	"long":            "int64",
+	"short":           "int16",
+	"byte":            "byte",
+	"sbyte":           "int8",
+	"uint":            "uint32",
+	"ulong":           "uint64",
+	"ushort":          "uint16",
+	"float":           "float32",
+	"double":          "float64",
+	"decimal":         "float64", // Approximate
+	"bool":            "bool",
+	"string":          "string",
+	"char":            "rune",
+	"object":          "any",
+	"void":            "", // OmittedI
+	"DateTime":        "time.Time",
+	"System.DateTime": "time.Time", // Fully qualified
+	"TimeSpan":        "time.Duration",
+	"System.TimeSpan": "time.Duration", // Fully qualified
+	// Unity Engine math types - map to proper structs
+	"UnityEngine.Vector2":    "Vector2",
+	"UnityEngine.Vector3":    "Vector3",
+	"UnityEngine.Vector4":    "Vector4",
+	"UnityEngine.Quaternion": "Quaternion",
+	"UnityEngine.Color":      "Color",
+}

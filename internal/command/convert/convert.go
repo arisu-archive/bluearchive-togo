@@ -1,0 +1,99 @@
+package convert
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/arisu-archive/bluearchive-togo/internal/command"
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter"
+	"github.com/spf13/cobra"
+)
+
+type convertCmd struct {
+	input             string
+	output            string
+	modulePath        string
+	namespace         string
+	namespaceMappings []string // Format: "Namespace=import/path"
+}
+
+func NewConvertCmd() *cobra.Command {
+	c := &convertCmd{}
+	cmd := &cobra.Command{
+		Use:   "convert",
+		Short: "Convert decompiled code into Go code.",
+		Long:  `Convert decompiled code into Go code using tree-sitter.`,
+		RunE:  command.RunE("convert", c.execute),
+	}
+
+	cmd.Flags().StringVarP(&c.input, "input", "i", "", "Input C# file to convert (required)")
+	if err := cmd.MarkFlagRequired("input"); err != nil {
+		panic(fmt.Errorf("failed to mark input flag as required: %w", err))
+	}
+	cmd.Flags().StringVarP(&c.output, "output", "o", "", "Output directory (required)")
+	if err := cmd.MarkFlagRequired("output"); err != nil {
+		panic(fmt.Errorf("failed to mark output flag as required: %w", err))
+	}
+	cmd.Flags().StringVarP(&c.namespace, "namespace", "n", "", "Target C# namespace to convert (required)")
+	if err := cmd.MarkFlagRequired("namespace"); err != nil {
+		panic(fmt.Errorf("failed to mark namespace flag as required: %w", err))
+	}
+	cmd.Flags().StringVarP(&c.modulePath, "module", "m", "", "Go module base path for generating import paths (required)")
+	if err := cmd.MarkFlagRequired("module"); err != nil {
+		panic(fmt.Errorf("failed to mark module flag as required: %w", err))
+	}
+	cmd.Flags().StringSliceVarP(&c.namespaceMappings, "map", "", nil, "Namespace mappings in format 'Namespace=importPath' or 'Namespace=alias:importPath' (optional, can be repeated)")
+	return cmd
+}
+
+func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
+	logger := command.GetLogger(cmd.Context())
+
+	if c.namespace != "" {
+		logger.Infof("Starting conversion: input=%s, output=%s, module=%s, namespace=%s",
+			c.input, c.output, c.modulePath, c.namespace)
+	} else {
+		logger.Infof("Starting conversion: input=%s, output=%s, module=%s",
+			c.input, c.output, c.modulePath)
+	}
+
+	// Parse namespace mappings (format: Namespace=importPath or Namespace=alias:importPath)
+	mappings := make(map[string]string)
+	aliases := make(map[string]string) // importPath -> alias
+	for _, mapping := range c.namespaceMappings {
+		parts := strings.SplitN(mapping, "=", 2)
+		if len(parts) != 2 {
+			return fmt.Errorf("invalid namespace mapping format '%s', expected 'Namespace=importPath' or 'Namespace=alias:importPath'", mapping)
+		}
+		namespace := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+
+		// Check if value contains alias (format: alias:importPath)
+		var importPath, alias string
+		if strings.Contains(value, ":") {
+			aliasParts := strings.SplitN(value, ":", 2)
+			alias = strings.TrimSpace(aliasParts[0])
+			importPath = strings.TrimSpace(aliasParts[1])
+			aliases[importPath] = alias
+			logger.Infof("Namespace mapping: %s -> %s (alias: %s)", namespace, importPath, alias)
+		} else {
+			importPath = value
+			logger.Infof("Namespace mapping: %s -> %s", namespace, importPath)
+		}
+
+		mappings[namespace] = importPath
+	}
+
+	// Create and run converter
+	conv := converter.NewConverter(c.input, c.output,
+		converter.WithLogger(logger),
+		converter.WithModulePath(c.modulePath),
+		converter.WithNamespaceFilter(c.namespace),
+		converter.WithNamespaceMappings(mappings),
+		converter.WithImportAliases(aliases))
+	if err := conv.Convert(cmd.Context()); err != nil {
+		return fmt.Errorf("conversion failed: %w", err)
+	}
+
+	return nil
+}

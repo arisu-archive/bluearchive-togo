@@ -1,0 +1,202 @@
+package types
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Registry stores all parsed ClassInfo structures by fully qualified name
+type Registry struct {
+	classes map[string]*ClassInfo // Key: fully qualified name (e.g., "MX.NetworkProtocol.AccountInfo" or ".GlobalClass")
+}
+
+// ClassInfo represents a parsed C# class (imported to avoid circular dependency)
+type ClassInfo struct {
+	Name        string
+	Namespace   string
+	BaseTypes   []string
+	Fields      []FieldInfo
+	Properties  []PropertyInfo
+	Methods     []MethodInfo
+	EnumValues  []EnumValue
+	IsInterface bool
+	IsEnum      bool
+}
+
+type FieldInfo struct {
+	Name      string
+	Type      string
+	Tags      []string
+	Modifiers []string
+}
+
+type EnumValue struct {
+	Name  string
+	Value string // The literal value (e.g., "0", "1", "Success")
+}
+
+type PropertyInfo struct {
+	Name      string
+	Type      string
+	Modifiers []string
+	HasGetter bool
+	HasSetter bool
+}
+
+type MethodInfo struct {
+	Name       string
+	ReturnType string
+	Parameters []ParameterInfo
+	Modifiers  []string
+}
+
+type ParameterInfo struct {
+	Name string
+	Type string
+}
+
+// NewRegistry creates a new type registry
+func NewRegistry() *Registry {
+	return &Registry{
+		classes: make(map[string]*ClassInfo),
+	}
+}
+
+// Register adds a class to the registry
+func (r *Registry) Register(class *ClassInfo) error {
+	key := r.makeKey(class.Namespace, class.Name)
+
+	// Check if class already exists (partial class merging)
+	if existing, exists := r.classes[key]; exists {
+		// Merge partial classes
+		r.classes[key] = r.mergeClasses(existing, class)
+		return nil
+	}
+
+	r.classes[key] = class
+	return nil
+}
+
+// Lookup finds a class by fully qualified name
+func (r *Registry) Lookup(fullyQualifiedName string) (*ClassInfo, bool) {
+	class, exists := r.classes[fullyQualifiedName]
+	return class, exists
+}
+
+// LookupByName searches for a class by name, considering namespace context
+func (r *Registry) LookupByName(name string, currentNamespace string) (*ClassInfo, error) {
+	// 1. Try current namespace first
+	if currentNamespace != "" {
+		key := r.makeKey(currentNamespace, name)
+		if class, exists := r.classes[key]; exists {
+			return class, nil
+		}
+	}
+
+	// 2. Try global namespace
+	globalKey := "." + name
+	if class, exists := r.classes[globalKey]; exists {
+		return class, nil
+	}
+
+	// 3. Search all namespaces (exact name match)
+	matches := make([]*ClassInfo, 0)
+	for key, class := range r.classes {
+		if class.Name == name {
+			matches = append(matches, class)
+		}
+		_ = key // Use key to avoid warning
+	}
+
+	// 4. If not found, try nested class pattern (search for *_ClassName)
+	if len(matches) == 0 {
+		for _, class := range r.classes {
+			// Check if class name ends with _<name> (nested class)
+			if len(class.Name) > len(name)+1 &&
+				class.Name[len(class.Name)-len(name)-1] == '_' &&
+				class.Name[len(class.Name)-len(name):] == name {
+				matches = append(matches, class)
+			}
+		}
+	}
+
+	if len(matches) == 0 {
+		// Provide helpful suggestions
+		var suggestion string
+		if currentNamespace != "" {
+			suggestion = fmt.Sprintf(" (searching in namespace '%s' and globally)", currentNamespace)
+		} else {
+			suggestion = " (searching globally)"
+		}
+		return nil, fmt.Errorf("type '%s' not found in registry%s. This type is referenced but was not parsed from the input files. Check if the type exists in the input or needs to be mapped via --map flag",
+			name, suggestion)
+	}
+
+	if len(matches) > 1 {
+		// Ambiguous reference
+		namespaces := make([]string, len(matches))
+		for i, m := range matches {
+			namespaces[i] = m.Namespace + "." + m.Name
+		}
+		return nil, fmt.Errorf("ambiguous type reference '%s' found in multiple namespaces: %s",
+			name, strings.Join(namespaces, ", "))
+	}
+
+	return matches[0], nil
+}
+
+// GetAllClasses returns all registered classes
+func (r *Registry) GetAllClasses() []*ClassInfo {
+	classes := make([]*ClassInfo, 0, len(r.classes))
+	for _, class := range r.classes {
+		classes = append(classes, class)
+	}
+	return classes
+}
+
+// GetNamespaces returns all unique namespaces in the registry
+func (r *Registry) GetNamespaces() []string {
+	namespaceSet := make(map[string]bool)
+	for _, class := range r.classes {
+		if class.Namespace != "" {
+			namespaceSet[class.Namespace] = true
+		}
+	}
+
+	namespaces := make([]string, 0, len(namespaceSet))
+	for ns := range namespaceSet {
+		namespaces = append(namespaces, ns)
+	}
+	return namespaces
+}
+
+// makeKey creates a registry key from namespace and name
+func (r *Registry) makeKey(namespace, name string) string {
+	if namespace == "" {
+		return "." + name // Global class with dot prefix
+	}
+	return namespace + "." + name
+}
+
+// mergeClasses merges two partial classes
+func (r *Registry) mergeClasses(existing, new *ClassInfo) *ClassInfo {
+	merged := &ClassInfo{
+		Name:        existing.Name,
+		Namespace:   existing.Namespace,
+		IsInterface: existing.IsInterface || new.IsInterface,
+	}
+
+	// Merge base types
+	merged.BaseTypes = append(append([]string{}, existing.BaseTypes...), new.BaseTypes...)
+
+	// Merge fields
+	merged.Fields = append(append([]FieldInfo{}, existing.Fields...), new.Fields...)
+
+	// Merge properties
+	merged.Properties = append(append([]PropertyInfo{}, existing.Properties...), new.Properties...)
+
+	// Merge methods
+	merged.Methods = append(append([]MethodInfo{}, existing.Methods...), new.Methods...)
+
+	return merged
+}

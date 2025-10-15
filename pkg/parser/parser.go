@@ -1,0 +1,432 @@
+package parser
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+	sitter "github.com/smacker/go-tree-sitter"
+	"github.com/smacker/go-tree-sitter/csharp"
+)
+
+// Parser handles C# source code parsing using tree-sitter
+type Parser struct {
+	parser *sitter.Parser
+}
+
+// NewParser creates a new C# parser
+func NewParser() *Parser {
+	parser := sitter.NewParser()
+	parser.SetLanguage(csharp.GetLanguage())
+
+	return &Parser{
+		parser: parser,
+	}
+}
+
+// ParseFile parses a C# file and extracts ClassInfo structures
+func (p *Parser) ParseFile(ctx context.Context, filepath string) ([]*types.ClassInfo, error) {
+	// Read file content
+	content, err := os.ReadFile(filepath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %s: %w", filepath, err)
+	}
+
+	// Parse with tree-sitter
+	tree, err := p.parser.ParseCtx(ctx, nil, content)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse file %s: %w", filepath, err)
+	}
+	defer tree.Close()
+
+	root := tree.RootNode()
+
+	// Extract all class declarations
+	classes := make([]*types.ClassInfo, 0)
+	p.extractClasses(root, content, "", &classes)
+
+	return classes, nil
+}
+
+// extractClasses recursively extracts class declarations from the AST
+func (p *Parser) extractClasses(node *sitter.Node, source []byte, currentNamespace string, classes *[]*types.ClassInfo) {
+	p.extractClassesWithParent(node, source, currentNamespace, "", classes)
+}
+
+// extractClassesWithParent recursively extracts class declarations, tracking parent class name for nested classes
+func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, currentNamespace string, parentClassName string, classes *[]*types.ClassInfo) {
+	nodeType := node.Type()
+
+	switch nodeType {
+	case "namespace_declaration":
+		// Extract namespace name
+		nameNode := node.ChildByFieldName("name")
+		if nameNode != nil {
+			namespace := p.getNodeText(nameNode, source)
+			// Recursively process children with new namespace context
+			for i := 0; i < int(node.ChildCount()); i++ {
+				child := node.Child(i)
+				p.extractClassesWithParent(child, source, namespace, "", classes)
+			}
+		}
+		return
+
+	case "class_declaration", "interface_declaration", "struct_declaration", "enum_declaration":
+		// Extract class/interface/struct/enum
+		class := p.extractClass(node, source, currentNamespace)
+		if class != nil && p.isValidIdentifier(class.Name) {
+			// Handle nested classes - flatten with underscore
+			if parentClassName != "" {
+				class.Name = parentClassName + "_" + class.Name
+			}
+			*classes = append(*classes, class)
+
+			// Process nested classes within this class
+			bodyNode := node.ChildByFieldName("body")
+			if bodyNode != nil {
+				for i := 0; i < int(bodyNode.ChildCount()); i++ {
+					child := bodyNode.Child(i)
+					p.extractClassesWithParent(child, source, currentNamespace, class.Name, classes)
+				}
+			}
+		}
+		return
+	}
+
+	// Recursively process children
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		p.extractClassesWithParent(child, source, currentNamespace, parentClassName, classes)
+	}
+}
+
+// extractClass extracts ClassInfo from a class_declaration node
+func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string) *types.ClassInfo {
+	// Get class name
+	nameNode := node.ChildByFieldName("name")
+	if nameNode == nil {
+		return nil
+	}
+	name := p.getNodeText(nameNode, source)
+
+	// Check if it's an interface or enum
+	isInterface := node.Type() == "interface_declaration"
+	isEnum := node.Type() == "enum_declaration"
+
+	class := &types.ClassInfo{
+		Name:        name,
+		Namespace:   namespace,
+		IsInterface: isInterface,
+		IsEnum:      isEnum,
+		BaseTypes:   make([]string, 0),
+		Fields:      make([]types.FieldInfo, 0),
+		Properties:  make([]types.PropertyInfo, 0),
+		Methods:     make([]types.MethodInfo, 0),
+		EnumValues:  make([]types.EnumValue, 0),
+	}
+
+	// For enums, extract enum members
+	if isEnum {
+		bodyNode := node.ChildByFieldName("body")
+		if bodyNode != nil {
+			p.extractEnumMembers(bodyNode, source, class)
+		}
+		return class
+	}
+
+	// Extract base types
+	basesNode := node.ChildByFieldName("bases")
+	if basesNode != nil {
+		p.extractBaseTypes(basesNode, source, &class.BaseTypes)
+	}
+
+	// Extract members (fields, properties, methods)
+	bodyNode := node.ChildByFieldName("body")
+	if bodyNode != nil {
+		p.extractMembers(bodyNode, source, class)
+	}
+
+	return class
+}
+
+// extractBaseTypes extracts base class and interface names
+func (p *Parser) extractBaseTypes(node *sitter.Node, source []byte, baseTypes *[]string) {
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "base_list" {
+			for j := 0; j < int(child.ChildCount()); j++ {
+				baseNode := child.Child(j)
+				if baseNode.Type() != "," {
+					baseType := p.getNodeText(baseNode, source)
+					baseType = strings.TrimSpace(baseType)
+					if baseType != "" {
+						*baseTypes = append(*baseTypes, baseType)
+					}
+				}
+			}
+		}
+	}
+}
+
+// extractMembers extracts fields, properties, and methods
+func (p *Parser) extractMembers(bodyNode *sitter.Node, source []byte, class *types.ClassInfo) {
+	for i := 0; i < int(bodyNode.ChildCount()); i++ {
+		member := bodyNode.Child(i)
+
+		switch member.Type() {
+		case "field_declaration":
+			p.extractField(member, source, class)
+		case "property_declaration":
+			p.extractProperty(member, source, class)
+		case "method_declaration":
+			p.extractMethod(member, source, class)
+		}
+	}
+}
+
+// extractEnumMembers extracts enum member declarations
+func (p *Parser) extractEnumMembers(bodyNode *sitter.Node, source []byte, class *types.ClassInfo) {
+	for i := 0; i < int(bodyNode.ChildCount()); i++ {
+		member := bodyNode.Child(i)
+
+		// Look for enum_member_declaration nodes
+		if member.Type() == "enum_member_declaration" {
+			// Get enum member name
+			nameNode := member.ChildByFieldName("name")
+			if nameNode == nil {
+				continue
+			}
+			memberName := p.getNodeText(nameNode, source)
+
+			// Get value if explicitly set (e.g., "Success = 1")
+			valueNode := member.ChildByFieldName("value")
+			memberValue := ""
+			if valueNode != nil {
+				memberValue = strings.TrimSpace(p.getNodeText(valueNode, source))
+			}
+
+			class.EnumValues = append(class.EnumValues, types.EnumValue{
+				Name:  memberName,
+				Value: memberValue,
+			})
+		}
+	}
+}
+
+// extractField extracts field information
+func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.ClassInfo) {
+	// Skip fields with [JsonIgnore] attribute
+	if p.hasAttribute(node, source, "JsonIgnore") {
+		return
+	}
+
+	// Get type
+	typeNode := node.ChildByFieldName("type")
+	if typeNode == nil {
+		return
+	}
+	fieldType := p.getNodeText(typeNode, source)
+
+	// Get declarator(s) - can have multiple fields in one declaration
+	declarationNode := node.ChildByFieldName("declaration")
+	if declarationNode == nil {
+		return
+	}
+
+	// Extract all variable declarators
+	for i := 0; i < int(declarationNode.ChildCount()); i++ {
+		declarator := declarationNode.Child(i)
+		if declarator.Type() == "variable_declarator" {
+			nameNode := declarator.ChildByFieldName("name")
+			if nameNode != nil {
+				fieldName := p.getNodeText(nameNode, source)
+				class.Fields = append(class.Fields, types.FieldInfo{
+					Name:      fieldName,
+					Type:      fieldType,
+					Tags:      make([]string, 0),
+					Modifiers: p.extractModifiers(node, source),
+				})
+			}
+		}
+	}
+}
+
+// extractProperty extracts property information
+func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.ClassInfo) {
+	// Skip properties with [JsonIgnore] attribute
+	if p.hasAttribute(node, source, "JsonIgnore") {
+		return
+	}
+
+	// Get type
+	typeNode := node.ChildByFieldName("type")
+	if typeNode == nil {
+		return
+	}
+	propType := p.getNodeText(typeNode, source)
+
+	// Get name
+	nameNode := node.ChildByFieldName("name")
+	if nameNode == nil {
+		return
+	}
+	propName := p.getNodeText(nameNode, source)
+
+	// Check for get/set accessors
+	hasGetter := false
+	hasSetter := false
+	accessorList := node.ChildByFieldName("accessors")
+	if accessorList != nil {
+		for i := 0; i < int(accessorList.ChildCount()); i++ {
+			accessor := accessorList.Child(i)
+			if accessor.Type() == "accessor_declaration" {
+				accessorText := p.getNodeText(accessor, source)
+				if strings.Contains(accessorText, "get") {
+					hasGetter = true
+				}
+				if strings.Contains(accessorText, "set") {
+					hasSetter = true
+				}
+			}
+		}
+	}
+
+	class.Properties = append(class.Properties, types.PropertyInfo{
+		Name:      propName,
+		Type:      propType,
+		Modifiers: p.extractModifiers(node, source),
+		HasGetter: hasGetter,
+		HasSetter: hasSetter,
+	})
+}
+
+// extractMethod extracts method signature information
+func (p *Parser) extractMethod(node *sitter.Node, source []byte, class *types.ClassInfo) {
+	// Get return type
+	returnTypeNode := node.ChildByFieldName("type")
+	returnType := ""
+	if returnTypeNode != nil {
+		returnType = p.getNodeText(returnTypeNode, source)
+	}
+
+	// Get name
+	nameNode := node.ChildByFieldName("name")
+	if nameNode == nil {
+		return
+	}
+	methodName := p.getNodeText(nameNode, source)
+
+	// Get parameters
+	parameters := make([]types.ParameterInfo, 0)
+	paramsNode := node.ChildByFieldName("parameters")
+	if paramsNode != nil {
+		p.extractParameters(paramsNode, source, &parameters)
+	}
+
+	class.Methods = append(class.Methods, types.MethodInfo{
+		Name:       methodName,
+		ReturnType: returnType,
+		Parameters: parameters,
+		Modifiers:  p.extractModifiers(node, source),
+	})
+}
+
+// extractParameters extracts method parameters
+func (p *Parser) extractParameters(paramsNode *sitter.Node, source []byte, parameters *[]types.ParameterInfo) {
+	for i := 0; i < int(paramsNode.ChildCount()); i++ {
+		param := paramsNode.Child(i)
+		if param.Type() == "parameter" {
+			typeNode := param.ChildByFieldName("type")
+			nameNode := param.ChildByFieldName("name")
+
+			if typeNode != nil && nameNode != nil {
+				paramType := p.getNodeText(typeNode, source)
+				paramName := p.getNodeText(nameNode, source)
+
+				*parameters = append(*parameters, types.ParameterInfo{
+					Name: paramName,
+					Type: paramType,
+				})
+			}
+		}
+	}
+}
+
+// extractModifiers extracts modifiers (public, private, static, etc.)
+func (p *Parser) extractModifiers(node *sitter.Node, source []byte) []string {
+	modifiers := make([]string, 0)
+
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "modifier" || child.Type() == "public" ||
+			child.Type() == "private" || child.Type() == "protected" ||
+			child.Type() == "static" || child.Type() == "readonly" ||
+			child.Type() == "event" {
+			modifier := p.getNodeText(child, source)
+			modifiers = append(modifiers, modifier)
+		}
+	}
+
+	return modifiers
+}
+
+// getNodeText extracts text from a node
+func (p *Parser) getNodeText(node *sitter.Node, source []byte) string {
+	return string(source[node.StartByte():node.EndByte()])
+}
+
+// hasAttribute checks if a node has a specific attribute (e.g., "JsonIgnore")
+func (p *Parser) hasAttribute(node *sitter.Node, source []byte, attrName string) bool {
+	// First, check if the node itself has an attribute_list child
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "attribute_list" {
+			text := p.getNodeText(child, source)
+			if strings.Contains(text, attrName) {
+				return true
+			}
+		}
+	}
+
+	// Check previous siblings for attribute_list
+	parent := node.Parent()
+	if parent == nil {
+		return false
+	}
+
+	// Iterate through parent's children to find attributes before this node
+	foundNode := false
+	for i := 0; i < int(parent.ChildCount()); i++ {
+		child := parent.Child(i)
+
+		// Check if this is an attribute_list that comes before our node
+		if child.Type() == "attribute_list" && !foundNode {
+			text := p.getNodeText(child, source)
+			// Simple check: does the attribute list contain the attribute name?
+			if strings.Contains(text, attrName) {
+				return true
+			}
+		}
+
+		// Mark when we reach the target node
+		if child.Equal(node) {
+			foundNode = true
+		}
+	}
+
+	return false
+}
+
+// isValidIdentifier checks if a name is a valid Go identifier
+func (p *Parser) isValidIdentifier(name string) bool {
+	// Skip compiler-generated and anonymous types
+	if strings.Contains(name, "<") || strings.Contains(name, ">") {
+		return false
+	}
+	if strings.HasPrefix(name, "<>") {
+		return false
+	}
+	return true
+}
