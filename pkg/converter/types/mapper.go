@@ -254,7 +254,7 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 	// E.g., if we're in "HexLocation" and see "Direction", check for "HexLocation_Direction"
 	if currentClass != "" {
 		nestedTypeName := currentClass + "_" + typeName
-		if class, err := m.registry.LookupByName(nestedTypeName, currentNamespace); err == nil {
+		if class, err := m.registry.LookupByNameWithMappings(nestedTypeName, currentNamespace, m.namespaceMappings); err == nil {
 			// Found as nested type!
 			if class.Namespace != "" {
 				if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
@@ -266,8 +266,8 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 		}
 	}
 
-	// Lookup type in registry using name-based search
-	class, err := m.registry.LookupByName(typeName, currentNamespace)
+	// Lookup type in registry using name-based search with namespace mapping priority
+	class, err := m.registry.LookupByNameWithMappings(typeName, currentNamespace, m.namespaceMappings)
 	if err != nil {
 		return "", nil, fmt.Errorf("type '%s' not found: %w", typeName, err)
 	}

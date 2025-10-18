@@ -85,6 +85,11 @@ func (r *Registry) Lookup(fullyQualifiedName string) (*ClassInfo, bool) {
 
 // LookupByName searches for a class by name, considering namespace context
 func (r *Registry) LookupByName(name string, currentNamespace string) (*ClassInfo, error) {
+	return r.LookupByNameWithMappings(name, currentNamespace, nil)
+}
+
+// LookupByNameWithMappings searches for a class by name with namespace mapping priority
+func (r *Registry) LookupByNameWithMappings(name string, currentNamespace string, namespaceMappings map[string]string) (*ClassInfo, error) {
 	// 1. Try current namespace first
 	if currentNamespace != "" {
 		key := r.makeKey(currentNamespace, name)
@@ -133,6 +138,21 @@ func (r *Registry) LookupByName(name string, currentNamespace string) (*ClassInf
 	}
 
 	if len(matches) > 1 {
+		// Try to disambiguate using namespace mappings (prefer mapped namespaces)
+		if namespaceMappings != nil && len(namespaceMappings) > 0 {
+			var mappedMatches []*ClassInfo
+			for _, match := range matches {
+				if _, isMapped := namespaceMappings[match.Namespace]; isMapped {
+					mappedMatches = append(mappedMatches, match)
+				}
+			}
+			// If exactly one match is in a mapped namespace, use it
+			if len(mappedMatches) == 1 {
+				return mappedMatches[0], nil
+			}
+			// If multiple or no mapped matches, continue with normal error
+		}
+
 		// Ambiguous reference
 		namespaces := make([]string, len(matches))
 		for i, m := range matches {
