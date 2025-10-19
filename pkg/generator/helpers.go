@@ -103,20 +103,28 @@ func iteratePublicProperties(class *types.ClassInfo, fn func(prop types.Property
 
 // hasPublicMembers checks if a class has any public fields or properties
 func hasPublicMembers(class *types.ClassInfo) bool {
-	hasMembers := false
-	iteratePublicFields(class, func(field types.FieldInfo) error {
-		hasMembers = true
-		return nil
+	// Use a sentinel error to break early
+	sentinel := errStopIteration{}
+
+	// Check fields first
+	err := iteratePublicFields(class, func(field types.FieldInfo) error {
+		return sentinel
 	})
-	if hasMembers {
+	if err == sentinel {
 		return true
 	}
-	iteratePublicProperties(class, func(prop types.PropertyInfo) error {
-		hasMembers = true
-		return nil
+
+	// Check properties only if no fields found
+	err = iteratePublicProperties(class, func(prop types.PropertyInfo) error {
+		return sentinel
 	})
-	return hasMembers
+	return err == sentinel
 }
+
+// errStopIteration is a sentinel error to stop iteration early
+type errStopIteration struct{}
+
+func (errStopIteration) Error() string { return "stop iteration" }
 
 // DerivePackageName derives a Go package name from a C# namespace or directory name
 func DerivePackageName(namespace string, outputDir string) string {
