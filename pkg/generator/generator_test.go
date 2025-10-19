@@ -1,0 +1,289 @@
+package generator
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+)
+
+func createTestMapper() *types.Mapper {
+	registry := types.NewRegistry()
+	return types.NewMapper(registry, make(map[string]string), make(map[string]string))
+}
+
+func TestEnumGenerator_CanHandle(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewEnumGenerator(mapper)
+
+	tests := []struct {
+		name     string
+		class    *types.ClassInfo
+		expected bool
+	}{
+		{
+			name: "enum class",
+			class: &types.ClassInfo{
+				Name:   "TestEnum",
+				IsEnum: true,
+			},
+			expected: true,
+		},
+		{
+			name: "regular class",
+			class: &types.ClassInfo{
+				Name:   "TestClass",
+				IsEnum: false,
+			},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := gen.CanHandle(tt.class)
+			if result != tt.expected {
+				t.Errorf("CanHandle() = %v, expected %v", result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestEnumGenerator_Generate(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewEnumGenerator(mapper)
+
+	class := &types.ClassInfo{
+		Name:   "TestEnum",
+		IsEnum: true,
+		EnumValues: []types.EnumValue{
+			{Name: "Value1", Value: "0"},
+			{Name: "Value2", Value: "1"},
+			{Name: "Value3", Value: "5"},
+		},
+	}
+
+	code, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	if len(code.Imports) > 0 {
+		t.Errorf("Generate() imports = %v, expected nil or empty", code.Imports)
+	}
+
+	expectedSubstrings := []string{
+		"type TestEnum int32",
+		"TestEnum_Value1 TestEnum = 0",
+		"TestEnum_Value2 TestEnum = 1",
+		"TestEnum_Value3 TestEnum = 5",
+	}
+
+	for _, substr := range expectedSubstrings {
+		if !strings.Contains(code.Code, substr) {
+			t.Errorf("Generate() code does not contain expected substring: %s", substr)
+		}
+	}
+}
+
+func TestStructGenerator_CanHandle(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewStructGenerator(mapper)
+
+	tests := []struct {
+		name     string
+		class    *types.ClassInfo
+		expected bool
+	}{
+		{
+			name: "regular class",
+			class: &types.ClassInfo{
+				Name:   "TestClass",
+				IsEnum: false,
+			},
+			expected: true,
+		},
+		{
+			name: "enum class",
+			class: &types.ClassInfo{
+				Name:   "TestEnum",
+				IsEnum: true,
+			},
+			expected: false,
+		},
+		{
+			name: "keyed collection class",
+			class: &types.ClassInfo{
+				Name:      "TestCollection",
+				IsEnum:    false,
+				BaseTypes: []string{"KeyedCollection<int, string>"},
+			},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := gen.CanHandle(tt.class)
+			if result != tt.expected {
+				t.Errorf("CanHandle() = %v, expected %v", result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestKeyedCollectionGenerator_CanHandle(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewKeyedCollectionGenerator(mapper)
+
+	tests := []struct {
+		name     string
+		class    *types.ClassInfo
+		expected bool
+	}{
+		{
+			name: "keyed collection class",
+			class: &types.ClassInfo{
+				Name:      "TestCollection",
+				BaseTypes: []string{"KeyedCollection<int, string>"},
+			},
+			expected: true,
+		},
+		{
+			name: "regular class",
+			class: &types.ClassInfo{
+				Name:      "TestClass",
+				BaseTypes: []string{"Object"},
+			},
+			expected: false,
+		},
+		{
+			name: "class with no base types",
+			class: &types.ClassInfo{
+				Name: "TestClass",
+			},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := gen.CanHandle(tt.class)
+			if result != tt.expected {
+				t.Errorf("CanHandle() = %v, expected %v", result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestFileAssembler_AssembleFile(t *testing.T) {
+	mapper := createTestMapper()
+	assembler := NewFileAssembler("testpkg", mapper)
+
+	code := &GeneratedCode{
+		Code: "type TestStruct struct {\n\tField1 string\n}\n",
+		Imports: []string{
+			"fmt",
+			"strings",
+		},
+	}
+
+	result := assembler.AssembleFile(code)
+
+	expectedSubstrings := []string{
+		"package testpkg",
+		"import (",
+		`"fmt"`,
+		`"strings"`,
+		"type TestStruct struct",
+	}
+
+	for _, substr := range expectedSubstrings {
+		if !strings.Contains(result, substr) {
+			t.Errorf("AssembleFile() result does not contain expected substring: %s", substr)
+		}
+	}
+
+	// Verify package comes before imports
+	pkgIdx := strings.Index(result, "package testpkg")
+	importIdx := strings.Index(result, "import (")
+	if pkgIdx == -1 || importIdx == -1 || pkgIdx > importIdx {
+		t.Error("AssembleFile() package declaration should come before imports")
+	}
+
+	// Verify imports come before code
+	codeIdx := strings.Index(result, "type TestStruct")
+	if importIdx > codeIdx {
+		t.Error("AssembleFile() imports should come before generated code")
+	}
+}
+
+func TestGenerator_GenerateFile(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewGenerator(mapper, "testpkg")
+
+	tests := []struct {
+		name          string
+		class         *types.ClassInfo
+		expectError   bool
+		expectStrings []string
+	}{
+		{
+			name: "enum generation",
+			class: &types.ClassInfo{
+				Name:   "Status",
+				IsEnum: true,
+				EnumValues: []types.EnumValue{
+					{Name: "Success", Value: "0"},
+					{Name: "Failed", Value: "1"},
+				},
+			},
+			expectError: false,
+			expectStrings: []string{
+				"package testpkg",
+				"type Status int32",
+				"Status_Success Status = 0",
+			},
+		},
+		{
+			name: "struct generation",
+			class: &types.ClassInfo{
+				Name:   "Person",
+				IsEnum: false,
+				Fields: []types.FieldInfo{
+					{
+						Name:      "name",
+						Type:      "string",
+						Modifiers: []string{"public"},
+					},
+				},
+			},
+			expectError: false,
+			expectStrings: []string{
+				"package testpkg",
+				"type Person struct",
+				"Name string",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := gen.GenerateFile(tt.class)
+
+			if tt.expectError && err == nil {
+				t.Error("GenerateFile() expected error but got none")
+			}
+
+			if !tt.expectError && err != nil {
+				t.Errorf("GenerateFile() unexpected error: %v", err)
+			}
+
+			for _, substr := range tt.expectStrings {
+				if !strings.Contains(result, substr) {
+					t.Errorf("GenerateFile() result does not contain expected substring: %s\nGot:\n%s", substr, result)
+				}
+			}
+		})
+	}
+}
