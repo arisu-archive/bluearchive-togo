@@ -1,0 +1,169 @@
+package generator
+
+import (
+	"strings"
+	"unicode"
+
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+)
+
+// toExportedName converts a C# name to an exported Go name
+func toExportedName(name string) string {
+	if name == "" {
+		return name
+	}
+
+	// Check if already exported
+	if unicode.IsUpper(rune(name[0])) {
+		return name
+	}
+
+	// Capitalize first letter
+	runes := []rune(name)
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
+}
+
+// isStatic checks if a method is static
+func isStatic(modifiers []string) bool {
+	for _, mod := range modifiers {
+		if strings.ToLower(mod) == "static" {
+			return true
+		}
+	}
+	return false
+}
+
+// isPublicMember checks if a field or property is public
+func isPublicMember(modifiers []string) bool {
+	// If no modifiers specified, it's considered internal/private in C#
+	if len(modifiers) == 0 {
+		return false
+	}
+
+	// Check for public modifier
+	for _, mod := range modifiers {
+		modLower := strings.ToLower(mod)
+		if modLower == "public" {
+			return true
+		}
+		// Explicit private, protected, or internal means not public
+		if modLower == "private" || modLower == "protected" || modLower == "internal" {
+			return false
+		}
+	}
+
+	// Default: if no visibility modifier found, assume it's not public
+	return false
+}
+
+// isEvent checks if a field or property is an event
+func isEvent(modifiers []string) bool {
+	for _, mod := range modifiers {
+		if strings.ToLower(mod) == "event" {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldSkipBaseType determines if a base type should be skipped in struct embedding
+func shouldSkipBaseType(goType string) bool {
+	// Skip map/slice base types - Go doesn't support embedding them
+	return strings.HasPrefix(goType, "map[") || strings.HasPrefix(goType, "[]")
+}
+
+// iteratePublicFields iterates over public fields in a class
+func iteratePublicFields(class *types.ClassInfo, fn func(field types.FieldInfo) error) error {
+	for _, field := range class.Fields {
+		// Skip private fields, compiler-generated backing fields, static fields, and events
+		if !isPublicMember(field.Modifiers) || isStatic(field.Modifiers) || isEvent(field.Modifiers) {
+			continue
+		}
+		if err := fn(field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// iteratePublicProperties iterates over public properties in a class
+func iteratePublicProperties(class *types.ClassInfo, fn func(prop types.PropertyInfo) error) error {
+	for _, prop := range class.Properties {
+		// Skip private properties, properties without public getters, static properties, and events
+		if !isPublicMember(prop.Modifiers) || !prop.HasGetter || isStatic(prop.Modifiers) || isEvent(prop.Modifiers) {
+			continue
+		}
+		if err := fn(prop); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hasPublicMembers checks if a class has any public fields or properties
+func hasPublicMembers(class *types.ClassInfo) bool {
+	// Use a sentinel error to break early
+	sentinel := errStopIteration{}
+
+	// Check fields first
+	err := iteratePublicFields(class, func(field types.FieldInfo) error {
+		return sentinel
+	})
+	if err == sentinel {
+		return true
+	}
+
+	// Check properties only if no fields found
+	err = iteratePublicProperties(class, func(prop types.PropertyInfo) error {
+		return sentinel
+	})
+	return err == sentinel
+}
+
+// errStopIteration is a sentinel error to stop iteration early
+type errStopIteration struct{}
+
+func (errStopIteration) Error() string { return "stop iteration" }
+
+// DerivePackageName derives a Go package name from a C# namespace or directory name
+func DerivePackageName(namespace string, outputDir string) string {
+	if namespace != "" {
+		// Use last segment of namespace
+		parts := strings.Split(namespace, ".")
+		packageName := strings.ToLower(parts[len(parts)-1])
+		return sanitizePackageName(packageName)
+	}
+
+	// Use output directory name
+	parts := strings.Split(strings.ReplaceAll(outputDir, "\\", "/"), "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i] != "" && parts[i] != "." {
+			return sanitizePackageName(strings.ToLower(parts[i]))
+		}
+	}
+
+	return "main"
+}
+
+// sanitizePackageName ensures package name is valid
+func sanitizePackageName(name string) string {
+	// Remove invalid characters
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
+		}
+		return -1
+	}, name)
+
+	// Ensure it doesn't start with a digit
+	if len(name) > 0 && unicode.IsDigit(rune(name[0])) {
+		name = "pkg" + name
+	}
+
+	if name == "" {
+		return "main"
+	}
+
+	return name
+}

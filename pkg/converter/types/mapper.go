@@ -90,99 +90,25 @@ func (m *Mapper) mapGenericType(csType string, currentNamespace string, currentC
 		return "", nil, fmt.Errorf("failed to parse generic arguments in '%s': %w", csType, err)
 	}
 
-	// Map generic type
-	allImports := make([]string, 0)
-
+	// Map generic type based on generic name
 	switch genericName {
 	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection", "KeyedCollection":
-		if len(args) == 1 {
-			// Single argument collection
-			elemType, elemImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-			if err != nil {
-				return "", nil, err
-			}
-			allImports = append(allImports, elemImports...)
-			return "[]" + elemType, allImports, nil
-		} else if len(args) == 2 && genericName == "KeyedCollection" {
-			// KeyedCollection<TKey, TValue> - map to slice of values (keys are typically derived from values)
-			valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
-			if err != nil {
-				return "", nil, err
-			}
-			allImports = append(allImports, valueImports...)
-			return "[]" + valueType, allImports, nil
-		} else {
-			return "", nil, fmt.Errorf("expected 1 or 2 type arguments for %s, got %d", genericName, len(args))
-		}
+		return m.mapCollectionType(genericName, args, currentNamespace, currentClass)
 
 	case "Dictionary", "IDictionary", "IReadOnlyDictionary":
-		if len(args) != 2 {
-			return "", nil, fmt.Errorf("expected 2 type arguments for %s, got %d", genericName, len(args))
-		}
-		keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-		if err != nil {
-			return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
-		}
-		valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
-		if err != nil {
-			return "", nil, fmt.Errorf("failed to map %s value type ('%s'): %w", genericName, args[1], err)
-		}
-		allImports = append(allImports, keyImports...)
-		allImports = append(allImports, valueImports...)
-		return fmt.Sprintf("map[%s]%s", keyType, valueType), allImports, nil
+		return m.mapDictionaryType(genericName, args, currentNamespace, currentClass)
 
 	case "KeyValuePair":
-		// KeyValuePair<K,V> -> Generate a proper struct type
-		if len(args) != 2 {
-			return "", nil, fmt.Errorf("expected 2 type arguments for KeyValuePair, got %d", len(args))
-		}
-		keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-		if err != nil {
-			return "", nil, err
-		}
-		valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
-		if err != nil {
-			return "", nil, err
-		}
-		allImports = append(allImports, keyImports...)
-		allImports = append(allImports, valueImports...)
-		// Return as struct literal type
-		return fmt.Sprintf("struct { Key %s; Value %s }", keyType, valueType), allImports, nil
+		return m.mapKeyValuePairType(args, currentNamespace, currentClass)
 
 	case "Nullable":
-		if len(args) != 1 {
-			return "", nil, fmt.Errorf("expected 1 type argument for Nullable, got %d", len(args))
-		}
-		elemType, elemImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-		if err != nil {
-			return "", nil, err
-		}
-		allImports = append(allImports, elemImports...)
-		return "*" + elemType, allImports, nil
+		return m.mapNullableType(args, currentNamespace, currentClass)
 
 	case "TypedJsonWrapper":
-		// TypedJsonWrapper<T> is just a wrapper - unwrap and use inner type directly
-		if len(args) != 1 {
-			return "", nil, fmt.Errorf("expected 1 type argument for TypedJsonWrapper, got %d", len(args))
-		}
-		// Simply return the inner type
-		return m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+		return m.mapTypedJsonWrapperType(args, currentNamespace, currentClass)
 
 	case "ValueTuple", "Tuple":
-		// ValueTuple<T1, T2, ...> or Tuple<T1, T2, ...> -> Generate struct with Item1, Item2, etc.
-		if len(args) == 0 {
-			return "", nil, fmt.Errorf("ValueTuple/Tuple requires at least 1 type argument")
-		}
-		var fields []string
-		for i, arg := range args {
-			fieldType, fieldImports, err := m.MapTypeWithContext(arg, currentNamespace, currentClass)
-			if err != nil {
-				return "", nil, fmt.Errorf("failed to map %s type argument %d ('%s'): %w", genericName, i+1, arg, err)
-			}
-			allImports = append(allImports, fieldImports...)
-			fields = append(fields, fmt.Sprintf("Item%d %s", i+1, fieldType))
-		}
-		return fmt.Sprintf("struct { %s }", strings.Join(fields, "; ")), allImports, nil
+		return m.mapTupleType(genericName, args, currentNamespace, currentClass)
 
 	default:
 		// Unknown generic type - drop type parameters
@@ -226,6 +152,117 @@ func (m *Mapper) parseGenericArgs(argsStr string) ([]string, error) {
 	}
 
 	return args, nil
+}
+
+// mapCollectionType handles collection types: List, IEnumerable, IList, ICollection, IReadOnlyList, IReadOnlyCollection, KeyedCollection
+func (m *Mapper) mapCollectionType(genericName string, args []string, currentNamespace string, currentClass string) (string, []string, error) {
+	var elemType string
+	var elemImports []string
+	var err error
+
+	if genericName == "KeyedCollection" {
+		if len(args) != 2 {
+			return "", nil, fmt.Errorf("expected 2 type arguments for KeyedCollection, got %d", len(args))
+		}
+		// KeyedCollection<TKey, TValue> - use TValue (serializes as JSON array)
+		elemType, elemImports, err = m.MapTypeWithContext(args[1], currentNamespace, currentClass)
+	} else {
+		if len(args) != 1 {
+			return "", nil, fmt.Errorf("expected 1 type argument for %s, got %d", genericName, len(args))
+		}
+		elemType, elemImports, err = m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+	}
+
+	if err != nil {
+		return "", nil, err
+	}
+
+	return "[]" + elemType, elemImports, nil
+}
+
+// mapDictionaryType handles map types: Dictionary, IDictionary, IReadOnlyDictionary
+func (m *Mapper) mapDictionaryType(genericName string, args []string, currentNamespace string, currentClass string) (string, []string, error) {
+	if len(args) != 2 {
+		return "", nil, fmt.Errorf("expected 2 type arguments for %s, got %d", genericName, len(args))
+	}
+
+	keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
+	}
+
+	valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to map %s value type ('%s'): %w", genericName, args[1], err)
+	}
+
+	allImports := append(keyImports, valueImports...)
+	return fmt.Sprintf("map[%s]%s", keyType, valueType), allImports, nil
+}
+
+// mapKeyValuePairType handles KeyValuePair<K,V>
+func (m *Mapper) mapKeyValuePairType(args []string, currentNamespace string, currentClass string) (string, []string, error) {
+	if len(args) != 2 {
+		return "", nil, fmt.Errorf("expected 2 type arguments for KeyValuePair, got %d", len(args))
+	}
+
+	keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+	if err != nil {
+		return "", nil, err
+	}
+
+	valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
+	if err != nil {
+		return "", nil, err
+	}
+
+	allImports := append(keyImports, valueImports...)
+	return fmt.Sprintf("struct { Key %s; Value %s }", keyType, valueType), allImports, nil
+}
+
+// mapNullableType handles Nullable<T>
+func (m *Mapper) mapNullableType(args []string, currentNamespace string, currentClass string) (string, []string, error) {
+	if len(args) != 1 {
+		return "", nil, fmt.Errorf("expected 1 type argument for Nullable, got %d", len(args))
+	}
+
+	elemType, elemImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return "*" + elemType, elemImports, nil
+}
+
+// mapTypedJsonWrapperType handles TypedJsonWrapper<T> - unwraps to inner type
+func (m *Mapper) mapTypedJsonWrapperType(args []string, currentNamespace string, currentClass string) (string, []string, error) {
+	if len(args) != 1 {
+		return "", nil, fmt.Errorf("expected 1 type argument for TypedJsonWrapper, got %d", len(args))
+	}
+
+	// Simply return the inner type
+	return m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+}
+
+// mapTupleType handles ValueTuple<T1, T2, ...> and Tuple<T1, T2, ...>
+func (m *Mapper) mapTupleType(genericName string, args []string, currentNamespace string, currentClass string) (string, []string, error) {
+	if len(args) == 0 {
+		return "", nil, fmt.Errorf("%s requires at least 1 type argument", genericName)
+	}
+
+	allImports := make([]string, 0)
+	var fields []string
+
+	for i, arg := range args {
+		fieldType, fieldImports, err := m.MapTypeWithContext(arg, currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to map %s type argument %d ('%s'): %w", genericName, i+1, arg, err)
+		}
+		allImports = append(allImports, fieldImports...)
+		fields = append(fields, fmt.Sprintf("Item%d %s", i+1, fieldType))
+	}
+
+	return fmt.Sprintf("struct { %s }", strings.Join(fields, "; ")), allImports, nil
 }
 
 // mapCustomType handles user-defined types (classes, interfaces, structs, enums)
