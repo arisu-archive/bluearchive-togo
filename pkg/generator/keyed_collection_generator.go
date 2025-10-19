@@ -58,11 +58,12 @@ func (g *KeyedCollectionGenerator) Generate(class *types.ClassInfo) (*GeneratedC
 	// mapType will be like "[]RaidMemberDescription"
 	// We need to extract "RaidMemberDescription"
 	valueType := ""
-	if idx := strings.LastIndex(mapType, "]"); idx != -1 && idx < len(mapType)-1 {
-		valueType = mapType[idx+1:]
+	const slicePrefix = "[]"
+	if strings.HasPrefix(mapType, slicePrefix) && len(mapType) > len(slicePrefix) {
+		valueType = mapType[len(slicePrefix):]
 	}
 	if valueType == "" {
-		return nil, fmt.Errorf("failed to extract value type from KeyedCollection: %s", keyedCollectionType)
+		return nil, fmt.Errorf("failed to extract value type from KeyedCollection: %s (mapType: %s)", keyedCollectionType, mapType)
 	}
 
 	// Generate the Item struct (if there are properties)
