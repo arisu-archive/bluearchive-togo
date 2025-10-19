@@ -139,7 +139,7 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 	// Extract base types
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
-		if child.Type() == "base_list" || child.Type() == ":" {
+		if child.Type() == "base_list" {
 			p.extractBaseTypes(child, source, &class.BaseTypes)
 			break
 		}
