@@ -221,8 +221,10 @@ func (r *Resolver) extractTypeNames(typeStr string) []string {
 		// If not found directly, extract the class name and try LookupByName
 		parts := strings.Split(typeStr, ".")
 		className := parts[len(parts)-1]
-		if class, err := r.registry.LookupByName(className, ""); err == nil {
-			typeNames = append(typeNames, r.makeKey(class.Namespace, class.Name))
+		if className != "" {
+			if class, err := r.registry.LookupByName(className, ""); err == nil {
+				typeNames = append(typeNames, r.makeKey(class.Namespace, class.Name))
+			}
 		}
 		return typeNames
 	}
