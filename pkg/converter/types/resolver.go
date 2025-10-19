@@ -211,6 +211,22 @@ func (r *Resolver) extractTypeNames(typeStr string) []string {
 		return typeNames
 	}
 
+	// Check if typeStr is a fully qualified name (contains dots)
+	if strings.Contains(typeStr, ".") {
+		// Try direct lookup first with fully qualified name
+		if class, exists := r.registry.Lookup(typeStr); exists {
+			typeNames = append(typeNames, r.makeKey(class.Namespace, class.Name))
+			return typeNames
+		}
+		// If not found directly, extract the class name and try LookupByName
+		parts := strings.Split(typeStr, ".")
+		className := parts[len(parts)-1]
+		if class, err := r.registry.LookupByName(className, ""); err == nil {
+			typeNames = append(typeNames, r.makeKey(class.Namespace, class.Name))
+		}
+		return typeNames
+	}
+
 	// Try to resolve as a custom type
 	if class, err := r.registry.LookupByName(typeStr, ""); err == nil {
 		typeNames = append(typeNames, r.makeKey(class.Namespace, class.Name))

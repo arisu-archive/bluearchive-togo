@@ -95,25 +95,30 @@ func (m *Mapper) mapGenericType(csType string, currentNamespace string, currentC
 
 	switch genericName {
 	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection", "KeyedCollection":
-		if len(args) == 1 {
-			// Single argument collection
-			elemType, elemImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-			if err != nil {
-				return "", nil, err
+		// For KeyedCollection<TKey, TValue>, use the value type (second arg)
+		// For others, use the single type argument
+		var elemType string
+		var elemImports []string
+		var err error
+
+		if genericName == "KeyedCollection" {
+			if len(args) != 2 {
+				return "", nil, fmt.Errorf("expected 2 type arguments for KeyedCollection, got %d", len(args))
 			}
-			allImports = append(allImports, elemImports...)
-			return "[]" + elemType, allImports, nil
-		} else if len(args) == 2 && genericName == "KeyedCollection" {
-			// KeyedCollection<TKey, TValue> - map to slice of values (keys are typically derived from values)
-			valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
-			if err != nil {
-				return "", nil, err
-			}
-			allImports = append(allImports, valueImports...)
-			return "[]" + valueType, allImports, nil
+			// KeyedCollection<TKey, TValue> - use TValue (serializes as JSON array)
+			elemType, elemImports, err = m.MapTypeWithContext(args[1], currentNamespace, currentClass)
 		} else {
-			return "", nil, fmt.Errorf("expected 1 or 2 type arguments for %s, got %d", genericName, len(args))
+			if len(args) != 1 {
+				return "", nil, fmt.Errorf("expected 1 type argument for %s, got %d", genericName, len(args))
+			}
+			elemType, elemImports, err = m.MapTypeWithContext(args[0], currentNamespace, currentClass)
 		}
+
+		if err != nil {
+			return "", nil, err
+		}
+		allImports = append(allImports, elemImports...)
+		return "[]" + elemType, allImports, nil
 
 	case "Dictionary", "IDictionary", "IReadOnlyDictionary":
 		if len(args) != 2 {
