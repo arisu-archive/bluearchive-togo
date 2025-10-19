@@ -42,20 +42,14 @@ func NewConvertCmd() *cobra.Command {
 	if err := cmd.MarkFlagRequired("module"); err != nil {
 		panic(fmt.Errorf("failed to mark module flag as required: %w", err))
 	}
-	cmd.Flags().StringSliceVarP(&c.namespaceMappings, "map", "", nil, "Namespace mappings in format 'Namespace=importPath' or 'Namespace=alias:importPath' (optional, can be repeated)")
+	cmd.Flags().StringSliceVar(&c.namespaceMappings, "map", nil, "Namespace mappings in format 'Namespace=importPath' or 'Namespace=alias:importPath' (optional, can be repeated)")
 	return cmd
 }
 
 func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
 	logger := command.GetLogger(cmd.Context())
-
-	if c.namespace != "" {
-		logger.Infof("Starting conversion: input=%s, output=%s, module=%s, namespace=%s",
-			c.input, c.output, c.modulePath, c.namespace)
-	} else {
-		logger.Infof("Starting conversion: input=%s, output=%s, module=%s",
-			c.input, c.output, c.modulePath)
-	}
+	logger.Infof("Starting conversion: input=%s, output=%s, module=%s, namespace=%s",
+		c.input, c.output, c.modulePath, c.namespace)
 
 	// Parse namespace mappings (format: Namespace=importPath or Namespace=alias:importPath)
 	mappings := make(map[string]string)
@@ -75,10 +69,10 @@ func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
 			alias = strings.TrimSpace(aliasParts[0])
 			importPath = strings.TrimSpace(aliasParts[1])
 			aliases[importPath] = alias
-			logger.Infof("Namespace mapping: %s -> %s (alias: %s)", namespace, importPath, alias)
+			logger.Debugf("Namespace mapping: %s -> %s (alias: %s)", namespace, importPath, alias)
 		} else {
 			importPath = value
-			logger.Infof("Namespace mapping: %s -> %s", namespace, importPath)
+			logger.Debugf("Namespace mapping: %s -> %s", namespace, importPath)
 		}
 
 		mappings[namespace] = importPath

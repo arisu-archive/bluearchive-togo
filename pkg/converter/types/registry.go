@@ -139,7 +139,7 @@ func (r *Registry) LookupByNameWithMappings(name string, currentNamespace string
 
 	if len(matches) > 1 {
 		// Try to disambiguate using namespace mappings (prefer mapped namespaces)
-		if namespaceMappings != nil && len(namespaceMappings) > 0 {
+		if len(namespaceMappings) > 0 {
 			var mappedMatches []*ClassInfo
 			for _, match := range matches {
 				if _, isMapped := namespaceMappings[match.Namespace]; isMapped {

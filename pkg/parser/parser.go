@@ -137,9 +137,12 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 	}
 
 	// Extract base types
-	basesNode := node.ChildByFieldName("bases")
-	if basesNode != nil {
-		p.extractBaseTypes(basesNode, source, &class.BaseTypes)
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "base_list" {
+			p.extractBaseTypes(child, source, &class.BaseTypes)
+			break
+		}
 	}
 
 	// Extract members (fields, properties, methods)
@@ -155,16 +158,11 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 func (p *Parser) extractBaseTypes(node *sitter.Node, source []byte, baseTypes *[]string) {
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
-		if child.Type() == "base_list" {
-			for j := 0; j < int(child.ChildCount()); j++ {
-				baseNode := child.Child(j)
-				if baseNode.Type() != "," {
-					baseType := p.getNodeText(baseNode, source)
-					baseType = strings.TrimSpace(baseType)
-					if baseType != "" {
-						*baseTypes = append(*baseTypes, baseType)
-					}
-				}
+		if child.Type() != "," && child.Type() != ":" {
+			baseType := p.getNodeText(child, source)
+			baseType = strings.TrimSpace(baseType)
+			if baseType != "" {
+				*baseTypes = append(*baseTypes, baseType)
 			}
 		}
 	}
