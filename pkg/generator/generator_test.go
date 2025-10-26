@@ -88,7 +88,7 @@ func TestEnumGenerator_Generate(t *testing.T) {
 
 func TestStructGenerator_CanHandle(t *testing.T) {
 	mapper := createTestMapper()
-	gen := NewStructGenerator(mapper)
+	gen := NewStructGenerator(mapper, false, false)
 
 	tests := []struct {
 		name     string
@@ -282,6 +282,92 @@ func TestGenerator_GenerateFile(t *testing.T) {
 			for _, substr := range tt.expectStrings {
 				if !strings.Contains(result, substr) {
 					t.Errorf("GenerateFile() result does not contain expected substring: %s\nGot:\n%s", substr, result)
+				}
+			}
+		})
+	}
+}
+
+func TestStructGenerator_JSONTags(t *testing.T) {
+	mapper := createTestMapper()
+
+	tests := []struct {
+		name          string
+		omitEmpty     bool
+		omitZero      bool
+		expectStrings []string
+	}{
+		{
+			name:      "no JSON tags",
+			omitEmpty: false,
+			omitZero:  false,
+			expectStrings: []string{
+				"Name string\n",
+				"Age int32\n",
+			},
+		},
+		{
+			name:      "with omitempty",
+			omitEmpty: true,
+			omitZero:  false,
+			expectStrings: []string{
+				"Name string `json:\",omitempty\"`",
+				"Age int32 `json:\",omitempty\"`",
+			},
+		},
+		{
+			name:      "with omitzero",
+			omitEmpty: false,
+			omitZero:  true,
+			expectStrings: []string{
+				"Name string `json:\",omitzero\"`",
+				"Age int32 `json:\",omitzero\"`",
+			},
+		},
+		{
+			name:      "with both omitempty and omitzero",
+			omitEmpty: true,
+			omitZero:  true,
+			expectStrings: []string{
+				"Name string `json:\",omitempty,omitzero\"`",
+				"Age int32 `json:\",omitempty,omitzero\"`",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gen := NewStructGenerator(mapper, tt.omitEmpty, tt.omitZero)
+
+			class := &types.ClassInfo{
+				Name:      "Person",
+				Namespace: "Test",
+				IsEnum:    false,
+				Fields: []types.FieldInfo{
+					{
+						Name:      "Name", // C# fields are typically PascalCase
+						Type:      "string",
+						Modifiers: []string{"public"},
+					},
+				},
+				Properties: []types.PropertyInfo{
+					{
+						Name:      "Age", // C# properties are PascalCase
+						Type:      "int",
+						Modifiers: []string{"public"},
+						HasGetter: true,
+					},
+				},
+			}
+
+			result, err := gen.Generate(class)
+			if err != nil {
+				t.Fatalf("Generate() error = %v", err)
+			}
+
+			for _, substr := range tt.expectStrings {
+				if !strings.Contains(result.Code, substr) {
+					t.Errorf("Generate() code does not contain expected substring: %s\nGot:\n%s", substr, result.Code)
 				}
 			}
 		})

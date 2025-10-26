@@ -39,3 +39,17 @@ func WithImportAliases(aliases map[string]string) Option {
 		c.importAliases = aliases
 	}
 }
+
+// WithOmitEmpty adds omitempty JSON tags to all struct fields
+func WithOmitEmpty(omitEmpty bool) Option {
+	return func(c *Converter) {
+		c.omitEmpty = omitEmpty
+	}
+}
+
+// WithOmitZero adds omitzero JSON tags to all struct fields
+func WithOmitZero(omitZero bool) Option {
+	return func(c *Converter) {
+		c.omitZero = omitZero
+	}
+}

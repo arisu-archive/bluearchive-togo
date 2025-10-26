@@ -12,20 +12,46 @@ type Generator struct {
 	packageName string
 	generators  []TypeGenerator
 	assembler   *FileAssembler
+	omitEmpty   bool
+	omitZero    bool
+}
+
+// GeneratorOption is a functional option for configuring the Generator
+type GeneratorOption func(*Generator)
+
+// WithOmitEmpty configures the generator to add omitempty JSON tags
+func WithOmitEmpty(omitEmpty bool) GeneratorOption {
+	return func(g *Generator) {
+		g.omitEmpty = omitEmpty
+	}
+}
+
+// WithOmitZero configures the generator to add omitzero JSON tags
+func WithOmitZero(omitZero bool) GeneratorOption {
+	return func(g *Generator) {
+		g.omitZero = omitZero
+	}
 }
 
 // NewGenerator creates a new code generator with all type generators
-func NewGenerator(mapper *types.Mapper, packageName string) *Generator {
-	return &Generator{
+func NewGenerator(mapper *types.Mapper, packageName string, opts ...GeneratorOption) *Generator {
+	g := &Generator{
 		mapper:      mapper,
 		packageName: packageName,
-		generators: []TypeGenerator{
-			NewEnumGenerator(mapper),
-			NewKeyedCollectionGenerator(mapper),
-			NewStructGenerator(mapper), // Fallback - check last
-		},
-		assembler: NewFileAssembler(packageName, mapper),
+		assembler:   NewFileAssembler(packageName, mapper),
 	}
+
+	for _, opt := range opts {
+		opt(g)
+	}
+
+	g.generators = []TypeGenerator{
+		NewEnumGenerator(mapper),
+		NewKeyedCollectionGenerator(mapper),
+		NewStructGenerator(mapper, g.omitEmpty, g.omitZero), // Fallback - check last
+	}
+
+	return g
 }
 
 // GenerateFile generates a complete Go file with package, imports, and type definition
@@ -46,7 +72,7 @@ func (g *Generator) GenerateFile(class *types.ClassInfo) (string, error) {
 // GenerateStruct generates Go struct code for a ClassInfo (legacy method for compatibility)
 // This method is now deprecated in favor of the new generator architecture
 func (g *Generator) GenerateStruct(class *types.ClassInfo) (code string, imports []string, err error) {
-	gen := NewStructGenerator(g.mapper)
+	gen := NewStructGenerator(g.mapper, g.omitEmpty, g.omitZero)
 	if !gen.CanHandle(class) {
 		return "", nil, fmt.Errorf("class %s cannot be generated as a struct", class.Name)
 	}

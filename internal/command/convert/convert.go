@@ -15,6 +15,8 @@ type convertCmd struct {
 	modulePath        string
 	namespace         string
 	namespaceMappings []string // Format: "Namespace=import/path"
+	omitEmpty         bool
+	omitZero          bool
 }
 
 func NewConvertCmd() *cobra.Command {
@@ -42,6 +44,8 @@ func NewConvertCmd() *cobra.Command {
 	if err := cmd.MarkFlagRequired("module"); err != nil {
 		panic(fmt.Errorf("failed to mark module flag as required: %w", err))
 	}
+	cmd.Flags().BoolVar(&c.omitEmpty, "omit-empty", false, "Add omitempty tags to all struct fields")
+	cmd.Flags().BoolVar(&c.omitZero, "omit-zero", false, "Add omitzero tags to all struct fields")
 	cmd.Flags().StringSliceVar(&c.namespaceMappings, "map", nil, "Namespace mappings in format 'Namespace=importPath' or 'Namespace=alias:importPath' (optional, can be repeated)")
 	return cmd
 }
@@ -84,7 +88,9 @@ func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
 		converter.WithModulePath(c.modulePath),
 		converter.WithNamespaceFilter(c.namespace),
 		converter.WithNamespaceMappings(mappings),
-		converter.WithImportAliases(aliases))
+		converter.WithImportAliases(aliases),
+		converter.WithOmitEmpty(c.omitEmpty),
+		converter.WithOmitZero(c.omitZero))
 	if err := conv.Convert(cmd.Context()); err != nil {
 		return fmt.Errorf("conversion failed: %w", err)
 	}
