@@ -9,12 +9,18 @@ import (
 
 // StructGenerator handles generation for regular struct types
 type StructGenerator struct {
-	mapper *types.Mapper
+	mapper    *types.Mapper
+	omitEmpty bool
+	omitZero  bool
 }
 
 // NewStructGenerator creates a new struct generator
-func NewStructGenerator(mapper *types.Mapper) *StructGenerator {
-	return &StructGenerator{mapper: mapper}
+func NewStructGenerator(mapper *types.Mapper, omitEmpty, omitZero bool) *StructGenerator {
+	return &StructGenerator{
+		mapper:    mapper,
+		omitEmpty: omitEmpty,
+		omitZero:  omitZero,
+	}
 }
 
 // CanHandle checks if this generator handles the given class
@@ -73,7 +79,8 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 
 		// Convert field name to exported Go name
 		fieldName := toExportedName(field.Name)
-		builder.WriteString(fmt.Sprintf("\t%s %s\n", fieldName, goType))
+		jsonTag := g.buildJSONTag(field.Name)
+		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
 	})
 	if err != nil {
@@ -93,7 +100,8 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 
 		// Convert property name to exported Go name
 		propName := toExportedName(prop.Name)
-		builder.WriteString(fmt.Sprintf("\t%s %s\n", propName, goType))
+		jsonTag := g.buildJSONTag(prop.Name)
+		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", propName, goType, jsonTag))
 		return nil
 	})
 	if err != nil {
@@ -112,4 +120,22 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		Code:    builder.String(),
 		Imports: importsList,
 	}, nil
+}
+
+// buildJSONTag generates a JSON struct tag for a field/property name
+func (g *StructGenerator) buildJSONTag(originalName string) string {
+	if !g.omitEmpty && !g.omitZero {
+		return "" // No JSON tags needed
+	}
+
+	var tags []string
+	// Use empty string to keep the Go field name (which matches C# PascalCase)
+	if g.omitEmpty {
+		tags = append(tags, "omitempty")
+	}
+	if g.omitZero {
+		tags = append(tags, "omitzero")
+	}
+
+	return fmt.Sprintf(" `json:\",%s\"`", strings.Join(tags, ","))
 }

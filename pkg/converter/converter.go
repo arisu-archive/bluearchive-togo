@@ -21,6 +21,8 @@ type Converter struct {
 	namespaceFilter   string
 	namespaceMappings map[string]string // namespace -> import path
 	importAliases     map[string]string // import path -> alias
+	omitEmpty         bool
+	omitZero          bool
 	logger            *logrus.Logger
 }
 
@@ -170,7 +172,7 @@ func (c *Converter) generateCode(classes []*types.ClassInfo, registry *types.Reg
 	c.logger.Infof("Using package name: %s", packageName)
 
 	// Create generator
-	gen := generator.NewGenerator(mapper, packageName)
+	gen := generator.NewGenerator(mapper, packageName, generator.WithOmitEmpty(c.omitEmpty), generator.WithOmitZero(c.omitZero))
 
 	// Create writer
 	w := writer.NewWriter(c.outputDir)
