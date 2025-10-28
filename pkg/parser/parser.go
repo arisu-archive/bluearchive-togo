@@ -220,33 +220,95 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 		return
 	}
 
-	// Get type
-	typeNode := node.ChildByFieldName("type")
-	if typeNode == nil {
+	// Only include public fields - skip private, protected, internal fields
+	modifiers := p.extractModifiers(node, source)
+	isPublic := false
+	isConst := false
+	isStatic := false
+	isReadonly := false
+	for _, modifier := range modifiers {
+		if modifier == "public" {
+			isPublic = true
+		}
+		if modifier == "const" {
+			isConst = true
+		}
+		if modifier == "static" {
+			isStatic = true
+		}
+		if modifier == "readonly" {
+			isReadonly = true
+		}
+	}
+	if !isPublic {
 		return
 	}
-	fieldType := p.getNodeText(typeNode, source)
 
-	// Get declarator(s) - can have multiple fields in one declaration
-	declarationNode := node.ChildByFieldName("declaration")
-	if declarationNode == nil {
+	// Skip const fields as they are compile-time constants, not data fields
+	if isConst {
+		return
+	}
+
+	// Skip static readonly fields as they are typically constants or configurations
+	if isStatic && isReadonly {
+		return
+	}
+
+	// Find the variable_declaration node within the field_declaration
+	var variableDeclaration *sitter.Node
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "variable_declaration" {
+			variableDeclaration = child
+			break
+		}
+	}
+
+	if variableDeclaration == nil {
+		return
+	}
+
+	// Get type - it's the first child of variable_declaration that's not a variable_declarator
+	var fieldType string
+	var declarators []*sitter.Node
+
+	for i := 0; i < int(variableDeclaration.ChildCount()); i++ {
+		child := variableDeclaration.Child(i)
+		if child.Type() == "variable_declarator" {
+			declarators = append(declarators, child)
+		} else if fieldType == "" {
+			// This should be the type (predefined_type, identifier, etc.)
+			fieldType = p.getNodeText(child, source)
+		}
+	}
+
+	if fieldType == "" {
 		return
 	}
 
 	// Extract all variable declarators
-	for i := 0; i < int(declarationNode.ChildCount()); i++ {
-		declarator := declarationNode.Child(i)
-		if declarator.Type() == "variable_declarator" {
-			nameNode := declarator.ChildByFieldName("name")
-			if nameNode != nil {
-				fieldName := p.getNodeText(nameNode, source)
-				class.Fields = append(class.Fields, types.FieldInfo{
-					Name:      fieldName,
-					Type:      fieldType,
-					Tags:      make([]string, 0),
-					Modifiers: p.extractModifiers(node, source),
-				})
+	for _, declarator := range declarators {
+		// The identifier should be a direct child or field of the declarator
+		nameNode := declarator.ChildByFieldName("name")
+		if nameNode == nil {
+			// Try to find identifier as direct child
+			for i := 0; i < int(declarator.ChildCount()); i++ {
+				child := declarator.Child(i)
+				if child.Type() == "identifier" {
+					nameNode = child
+					break
+				}
 			}
+		}
+
+		if nameNode != nil {
+			fieldName := p.getNodeText(nameNode, source)
+			class.Fields = append(class.Fields, types.FieldInfo{
+				Name:      fieldName,
+				Type:      fieldType,
+				Tags:      make([]string, 0),
+				Modifiers: p.extractModifiers(node, source),
+			})
 		}
 	}
 }

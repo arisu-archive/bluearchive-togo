@@ -395,4 +395,10 @@ var primitiveTypeMap = map[string]string{
 	"UnityEngine.Vector4":    "Vector4",
 	"UnityEngine.Quaternion": "Quaternion",
 	"UnityEngine.Color":      "Color",
+	// Unity types without namespace (commonly used in C# files)
+	"Vector2":    "Vector2",
+	"Vector3":    "Vector3",
+	"Vector4":    "Vector4",
+	"Quaternion": "Quaternion",
+	"Color":      "Color",
 }
