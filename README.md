@@ -184,6 +184,7 @@ graph TD
 | `bool` | `bool` | |
 | `float` | `float32` | |
 | `double` | `float64` | |
+| `DateTime` | `MxTime` | Custom time type with JSON marshaling |
 | `List<T>` | `[]T` | Slice conversion |
 | `Dictionary<K,V>` | `map[K]V` | Map conversion |
 | `T?` (nullable) | `*T` | Pointer for nullability |

@@ -265,6 +265,26 @@ func TestGenerator_GenerateFile(t *testing.T) {
 				"Name string",
 			},
 		},
+		{
+			name: "struct with DateTime field",
+			class: &types.ClassInfo{
+				Name:   "Event",
+				IsEnum: false,
+				Fields: []types.FieldInfo{
+					{
+						Name:      "timestamp",
+						Type:      "DateTime",
+						Modifiers: []string{"public"},
+					},
+				},
+			},
+			expectError: false,
+			expectStrings: []string{
+				"package testpkg",
+				"type Event struct",
+				"Timestamp MxTime",
+			},
+		},
 	}
 
 	for _, tt := range tests {
