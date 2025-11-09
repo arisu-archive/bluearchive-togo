@@ -189,6 +189,13 @@ func (c *Converter) generateCode(classes []*types.ClassInfo, registry *types.Reg
 	}
 	c.logger.Debugf("Generated unity_types.go")
 
+	// Generate MX types file (MxTime, etc.)
+	mxTypesContent := generator.GetMxTypesFile(packageName)
+	if err := w.WriteFile("mx_types.go", mxTypesContent); err != nil {
+		return fmt.Errorf("failed to write mx_types.go: %w", err)
+	}
+	c.logger.Debugf("Generated mx_types.go")
+
 	// Generate code for each class
 	for _, class := range classes {
 		c.logger.Debugf("Generating code for class: %s", class.Name)

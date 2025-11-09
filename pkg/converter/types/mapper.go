@@ -62,8 +62,9 @@ func (m *Mapper) MapTypeWithContext(csType string, currentNamespace string, curr
 
 	// Handle primitive types
 	if goType, ok := primitiveTypeMap[csType]; ok {
-		// Check if we need to import "time"
-		if goType == "time.Time" || goType == "time.Duration" {
+		// Check if we need to import "time" for time.Duration only
+		// MxTime doesn't require time package import since it's a custom type
+		if goType == "time.Duration" {
 			return goType, []string{"time"}, nil
 		}
 		return goType, nil, nil
@@ -385,8 +386,8 @@ var primitiveTypeMap = map[string]string{
 	"char":            "rune",
 	"object":          "any",
 	"void":            "", // OmittedI
-	"DateTime":        "time.Time",
-	"System.DateTime": "time.Time", // Fully qualified
+	"DateTime":        "MxTime",
+	"System.DateTime": "MxTime", // Fully qualified
 	"TimeSpan":        "time.Duration",
 	"System.TimeSpan": "time.Duration", // Fully qualified
 	// Unity Engine math types - map to proper structs
@@ -395,4 +396,10 @@ var primitiveTypeMap = map[string]string{
 	"UnityEngine.Vector4":    "Vector4",
 	"UnityEngine.Quaternion": "Quaternion",
 	"UnityEngine.Color":      "Color",
+	// Unity types without namespace (commonly used in C# files)
+	"Vector2":    "Vector2",
+	"Vector3":    "Vector3",
+	"Vector4":    "Vector4",
+	"Quaternion": "Quaternion",
+	"Color":      "Color",
 }

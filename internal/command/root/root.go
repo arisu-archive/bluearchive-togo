@@ -5,7 +5,6 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
 	"github.com/arisu-archive/bluearchive-togo/internal/command"
 	"github.com/arisu-archive/bluearchive-togo/internal/command/convert"
@@ -74,11 +73,6 @@ func newRootCmd(version string, exit func(int), in io.Reader, out, err io.Writer
 	}
 	cmd.PersistentFlags().BoolVarP(&root.verbose, "verbose", "v", false, "Enable verbose mode")
 	cmd.PersistentFlags().BoolVarP(&root.jsonFormat, "json", "j", false, "Enable JSON log format")
-
-	// Bind flags to viper
-	if err := viper.BindPFlag("verbose", cmd.PersistentFlags().Lookup("verbose")); err != nil {
-		panic("Failed to bind verbose flag to viper")
-	}
 
 	cmd.AddCommand(convert.NewConvertCmd())
 	cmd.SetIn(in)
