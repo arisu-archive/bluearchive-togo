@@ -46,6 +46,7 @@ func GetMxTypesFile(packageName string) string {
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 )
