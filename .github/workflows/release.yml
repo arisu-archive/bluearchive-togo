@@ -42,11 +42,16 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
+      - name: Install cross-compiler (Windows)
+        if: matrix.goos == 'windows'
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+
       - name: Build binary
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
+          CGO_ENABLED: 1
+          CC: ${{ matrix.goos == 'windows' && 'x86_64-w64-mingw32-gcc' || 'gcc' }}
         run: |
           VERSION=${{ github.ref_name }}
           BINARY_NAME=ba-togo-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
