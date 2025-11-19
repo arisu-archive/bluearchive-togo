@@ -58,7 +58,7 @@ type MxTime time.Time
 func (mt MxTime) MarshalJSON() ([]byte, error) {
 	b, err := json.Marshal(time.Time(mt).Format("2006-01-02T15:04:05"))
 	if err != nil {
-		return fmt.Errorf("failed to marshal mx time: %w", err)
+		return nil, fmt.Errorf("failed to marshal mx time: %w", err)
 	}
 	return b, nil
 }
