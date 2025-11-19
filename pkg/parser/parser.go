@@ -226,21 +226,27 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 	isConst := false
 	isStatic := false
 	isReadonly := false
+	isOverride := false
 	for _, modifier := range modifiers {
-		if modifier == "public" {
+		switch modifier {
+		case "public":
 			isPublic = true
-		}
-		if modifier == "const" {
+		case "const":
 			isConst = true
-		}
-		if modifier == "static" {
+		case "static":
 			isStatic = true
-		}
-		if modifier == "readonly" {
+		case "readonly":
 			isReadonly = true
+		case "override":
+			isOverride = true
 		}
 	}
 	if !isPublic {
+		return
+	}
+
+	// Skip override fields as they are inherited members
+	if isOverride {
 		return
 	}
 
@@ -317,6 +323,45 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.ClassInfo) {
 	// Skip properties with [JsonIgnore] attribute
 	if p.hasAttribute(node, source, "JsonIgnore") {
+		return
+	}
+
+	// Only include public properties and skip override/virtual/abstract properties
+	modifiers := p.extractModifiers(node, source)
+	isPublic := false
+	isOverride := false
+	isVirtual := false
+	isStatic := false
+	for _, modifier := range modifiers {
+		switch modifier {
+		case "public":
+			isPublic = true
+		case "override":
+			isOverride = true
+		case "virtual":
+			isVirtual = true
+		case "static":
+			isStatic = true
+		}
+	}
+
+	// Skip non-public properties
+	if !isPublic {
+		return
+	}
+
+	// Skip override properties as they are inherited members
+	if isOverride {
+		return
+	}
+
+	// Skip virtual properties as they are typically part of inheritance hierarchy
+	if isVirtual {
+		return
+	}
+
+	// Skip static properties as they are typically not part of data transfer
+	if isStatic {
 		return
 	}
 
