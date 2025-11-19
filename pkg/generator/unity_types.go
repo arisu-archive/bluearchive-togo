@@ -56,11 +56,11 @@ type MxTime time.Time
 
 // MarshalJSON implements the json.Marshaler interface
 func (mt MxTime) MarshalJSON() ([]byte, error) {
-	err := json.Marshal(time.Time(mt).Format("2006-01-02T15:04:05"))
+	b, err := json.Marshal(time.Time(mt).Format("2006-01-02T15:04:05"))
 	if err != nil {
 		return fmt.Errorf("failed to marshal mx time: %w", err)
 	}
-	return nil
+	return b, nil
 }
 
 // UnmarshalJSON implements the json.Unmarshaler interface
