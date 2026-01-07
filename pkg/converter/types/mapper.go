@@ -187,9 +187,15 @@ func (m *Mapper) mapDictionaryType(genericName string, args []string, currentNam
 		return "", nil, fmt.Errorf("expected 2 type arguments for %s, got %d", genericName, len(args))
 	}
 
-	keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
+	// Check if the key type is an enum - if so, use string as the key type
+	keyType := "string"
+	var keyImports []string
+	if !m.isEnumType(args[0], currentNamespace, currentClass) {
+		var err error
+		keyType, keyImports, err = m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
+		}
 	}
 
 	valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
@@ -335,6 +341,37 @@ func (m *Mapper) getPackageNameOrAlias(importPath string) string {
 // GetAlias returns the alias for the given import path, or empty string if no alias is defined
 func (m *Mapper) GetAlias(importPath string) string {
 	return m.importAliases[importPath]
+}
+
+// isEnumType checks if a type name refers to an enum type in the registry
+func (m *Mapper) isEnumType(typeName string, currentNamespace string, currentClass string) bool {
+	typeName = strings.TrimSpace(typeName)
+
+	// Check if it's a primitive type - primitives are not enums
+	if _, ok := primitiveTypeMap[typeName]; ok {
+		return false
+	}
+
+	// Check if it's a generic type parameter - not an enum
+	if m.isGenericTypeParameter(typeName) {
+		return false
+	}
+
+	// If we have a current class context, check for nested types first
+	if currentClass != "" {
+		nestedTypeName := currentClass + "_" + typeName
+		if class, err := m.registry.LookupByNameWithMappings(nestedTypeName, currentNamespace, m.namespaceMappings); err == nil {
+			return class.IsEnum
+		}
+	}
+
+	// Try to lookup the type in the registry
+	class, err := m.registry.LookupByNameWithMappings(typeName, currentNamespace, m.namespaceMappings)
+	if err != nil {
+		return false
+	}
+
+	return class.IsEnum
 }
 
 // isGenericTypeParameter checks if a type name looks like a generic parameter
