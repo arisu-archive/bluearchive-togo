@@ -91,11 +91,26 @@ func (r *Registry) LookupByName(name string, currentNamespace string) (*ClassInf
 
 // LookupByNameWithMappings searches for a class by name with namespace mapping priority
 func (r *Registry) LookupByNameWithMappings(name string, currentNamespace string, namespaceMappings map[string]string) (*ClassInfo, error) {
-	// 1. Try current namespace first
+	// 0. Handle nested type references (e.g., "OptionService.CafeAllowCopyPreset" -> "OptionService_CafeAllowCopyPreset")
+	// C# uses dot notation for nested types, but our parser flattens them with underscores
+	normalizedName := name
+	if strings.Contains(name, ".") && !strings.Contains(name, "<") {
+		// This might be a nested type reference like "OuterClass.InnerClass"
+		// Try converting to our flattened format "OuterClass_InnerClass"
+		normalizedName = strings.ReplaceAll(name, ".", "_")
+	}
+
+	// 1. Try current namespace first (with both original and normalized names)
 	if currentNamespace != "" {
 		key := r.makeKey(currentNamespace, name)
 		if class, exists := r.classes[key]; exists {
 			return class, nil
+		}
+		if normalizedName != name {
+			key = r.makeKey(currentNamespace, normalizedName)
+			if class, exists := r.classes[key]; exists {
+				return class, nil
+			}
 		}
 	}
 
@@ -104,11 +119,17 @@ func (r *Registry) LookupByNameWithMappings(name string, currentNamespace string
 	if class, exists := r.classes[globalKey]; exists {
 		return class, nil
 	}
+	if normalizedName != name {
+		globalKey = "." + normalizedName
+		if class, exists := r.classes[globalKey]; exists {
+			return class, nil
+		}
+	}
 
-	// 3. Search all namespaces (exact name match)
+	// 3. Search all namespaces (exact name match, try both original and normalized)
 	matches := make([]*ClassInfo, 0)
 	for key, class := range r.classes {
-		if class.Name == name {
+		if class.Name == name || (normalizedName != name && class.Name == normalizedName) {
 			matches = append(matches, class)
 		}
 		_ = key // Use key to avoid warning
