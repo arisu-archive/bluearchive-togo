@@ -38,6 +38,7 @@ type EnumValue struct {
 type PropertyInfo struct {
 	Name      string
 	Type      string
+	Tags      []string
 	Modifiers []string
 	HasGetter bool
 	HasSetter bool

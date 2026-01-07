@@ -77,9 +77,15 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			allImports[imp] = true
 		}
 
-		// Convert field name to exported Go name
+		isJsonPropertyPrivate := !isPublicMember(field.Modifiers) && hasTag(field.Tags, "JsonProperty")
 		fieldName := toExportedName(field.Name)
-		jsonTag := g.buildJSONTag(field.Name)
+		jsonName := ""
+		if isJsonPropertyPrivate {
+			// Non-public but explicitly serialized: must still be exported in Go for encoding/json.
+			// Keep PascalCase field name but force json name to lowerCamel.
+			jsonName = toLowerCamelName(field.Name)
+		}
+		jsonTag := g.buildJSONTag(jsonName)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
 	})
@@ -98,9 +104,14 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			allImports[imp] = true
 		}
 
-		// Convert property name to exported Go name
+		isJsonPropertyPrivate := !isPublicMember(prop.Modifiers) && hasTag(prop.Tags, "JsonProperty")
 		propName := toExportedName(prop.Name)
-		jsonTag := g.buildJSONTag(prop.Name)
+		jsonName := ""
+		if isJsonPropertyPrivate {
+			// Same as fields: exported in Go, explicit lowerCamel json name.
+			jsonName = toLowerCamelName(prop.Name)
+		}
+		jsonTag := g.buildJSONTag(jsonName)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", propName, goType, jsonTag))
 		return nil
 	})
@@ -122,20 +133,28 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 	}, nil
 }
 
-// buildJSONTag generates a JSON struct tag for a field/property name
-func (g *StructGenerator) buildJSONTag(originalName string) string {
-	if !g.omitEmpty && !g.omitZero {
+// buildJSONTag generates a JSON struct tag. If jsonName is empty, it will emit
+// `json:",omitempty"` style tags (no explicit name). If jsonName is non-empty,
+// it will emit `json:"name,omitempty"`.
+func (g *StructGenerator) buildJSONTag(jsonName string) string {
+	if jsonName == "" && !g.omitEmpty && !g.omitZero {
 		return "" // No JSON tags needed
 	}
 
-	var tags []string
-	// Use empty string to keep the Go field name (which matches C# PascalCase)
+	var flags []string
 	if g.omitEmpty {
-		tags = append(tags, "omitempty")
+		flags = append(flags, "omitempty")
 	}
 	if g.omitZero {
-		tags = append(tags, "omitzero")
+		flags = append(flags, "omitzero")
 	}
 
-	return fmt.Sprintf(" `json:\",%s\"`", strings.Join(tags, ","))
+	if jsonName == "" {
+		// No explicit name; preserve Go field name behavior.
+		return fmt.Sprintf(" `json:\",%s\"`", strings.Join(flags, ","))
+	}
+	if len(flags) == 0 {
+		return fmt.Sprintf(" `json:\"%s\"`", jsonName)
+	}
+	return fmt.Sprintf(" `json:\"%s,%s\"`", jsonName, strings.Join(flags, ","))
 }
