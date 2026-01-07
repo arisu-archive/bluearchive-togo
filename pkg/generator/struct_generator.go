@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -35,6 +36,10 @@ func (g *StructGenerator) CanHandle(class *types.ClassInfo) bool {
 		if strings.HasPrefix(baseType, "KeyedCollection<") {
 			return false
 		}
+		// Skip Collection<T> and similar - handled by CollectionGenerator
+		if isCollectionBaseType(baseType) {
+			return false
+		}
 	}
 
 	return true
@@ -45,6 +50,13 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 	var builder strings.Builder
 	allImports := make(map[string]bool)
 
+	// If this type has no serializable members, do not generate a type.
+	// Returning an empty code block is intentional: empty types shouldn't
+	// produce any Go output.
+	if !hasPublicMembers(class) && len(class.BaseTypes) == 0 {
+		return &GeneratedCode{Code: "", Imports: nil}, nil
+	}
+
 	// Generate struct declaration
 	builder.WriteString(fmt.Sprintf("type %s struct {\n", class.Name))
 
@@ -53,6 +65,17 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		goType, baseImports, err := g.mapper.MapTypeWithContext(baseType, class.Namespace, class.Name)
 		if err != nil {
 			continue
+		}
+
+		// If this base type is an interface with no serializable members, skip embedding it.
+		// Embedding an empty interface produces a useless anonymous field in Go.
+		if reg := g.mapper.Registry(); reg != nil {
+			// Use the same mapping rules as the type mapper.
+			if baseClass, err := reg.LookupByNameWithMappings(baseType, class.Namespace, g.mapper.NamespaceMappings()); err == nil {
+				if baseClass.IsInterface && !hasPublicMembers(baseClass) {
+					continue
+				}
+			}
 		}
 
 		// Skip map/slice base types - Go doesn't support embedding them
@@ -70,6 +93,10 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 	err := iteratePublicFields(class, func(field types.FieldInfo) error {
 		goType, fieldImports, err := g.mapper.MapTypeWithContext(field.Type, class.Namespace, class.Name)
 		if err != nil {
+			// Skip fields that reference empty interfaces (they have no serializable data).
+			if errors.Is(err, types.ErrEmptyInterface) {
+				return nil
+			}
 			return fmt.Errorf("in class '%s' (namespace: %s), field '%s' has type '%s': %w",
 				class.Name, class.Namespace, field.Name, field.Type, err)
 		}
@@ -97,6 +124,10 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 	err = iteratePublicProperties(class, func(prop types.PropertyInfo) error {
 		goType, propImports, err := g.mapper.MapTypeWithContext(prop.Type, class.Namespace, class.Name)
 		if err != nil {
+			// Skip properties that reference empty interfaces.
+			if errors.Is(err, types.ErrEmptyInterface) {
+				return nil
+			}
 			return fmt.Errorf("in class '%s' (namespace: %s), property '%s' has type '%s': %w",
 				class.Name, class.Namespace, prop.Name, prop.Type, err)
 		}

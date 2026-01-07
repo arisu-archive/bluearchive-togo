@@ -343,7 +343,7 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 	hasJsonProperty := p.hasAttribute(node, source, "JsonProperty")
 
 	// Only include public properties unless explicitly opted-in via [JsonProperty],
-	// and skip override/virtual/abstract properties
+	// and skip override properties
 	modifiers := p.extractModifiers(node, source)
 	// In C#, interface members are implicitly public.
 	if class != nil && class.IsInterface && len(modifiers) == 0 {
@@ -351,7 +351,6 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 	}
 	isPublic := false
 	isOverride := false
-	isVirtual := false
 	isStatic := false
 	for _, modifier := range modifiers {
 		switch modifier {
@@ -359,8 +358,6 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 			isPublic = true
 		case "override":
 			isOverride = true
-		case "virtual":
-			isVirtual = true
 		case "static":
 			isStatic = true
 		}
@@ -373,11 +370,6 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 
 	// Skip override properties as they are inherited members
 	if isOverride {
-		return
-	}
-
-	// Skip virtual properties as they are typically part of inheritance hierarchy
-	if isVirtual {
 		return
 	}
 

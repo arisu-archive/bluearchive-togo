@@ -1,16 +1,32 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 )
+
+// ErrEmptyInterface is returned when a type resolves to an interface with no
+// serializable members. Callers should skip such fields/properties gracefully.
+var ErrEmptyInterface = errors.New("empty interface")
 
 // Mapper handles C# to Go type conversion
 type Mapper struct {
 	registry          *Registry
 	namespaceMappings map[string]string // C# namespace -> Go import path
 	importAliases     map[string]string // Go import path -> alias
+}
+
+// Registry returns the underlying type registry.
+// This is used by generators for small generation-time decisions.
+func (m *Mapper) Registry() *Registry {
+	return m.registry
+}
+
+// NamespaceMappings returns configured namespace->importPath mappings.
+func (m *Mapper) NamespaceMappings() map[string]string {
+	return m.namespaceMappings
 }
 
 // NewMapper creates a new type mapper
@@ -93,7 +109,9 @@ func (m *Mapper) mapGenericType(csType string, currentNamespace string, currentC
 
 	// Map generic type based on generic name
 	switch genericName {
-	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection", "KeyedCollection":
+	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection",
+		"Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection",
+		"KeyedCollection":
 		return m.mapCollectionType(genericName, args, currentNamespace, currentClass)
 
 	case "Dictionary", "IDictionary", "IReadOnlyDictionary":
@@ -155,7 +173,8 @@ func (m *Mapper) parseGenericArgs(argsStr string) ([]string, error) {
 	return args, nil
 }
 
-// mapCollectionType handles collection types: List, IEnumerable, IList, ICollection, IReadOnlyList, IReadOnlyCollection, KeyedCollection
+// mapCollectionType handles collection types: List, IEnumerable, IList, ICollection, IReadOnlyList, IReadOnlyCollection,
+// Collection, ObservableCollection, ReadOnlyCollection, ReadOnlyObservableCollection, KeyedCollection
 func (m *Mapper) mapCollectionType(genericName string, args []string, currentNamespace string, currentClass string) (string, []string, error) {
 	var elemType string
 	var elemImports []string
@@ -314,6 +333,12 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 	class, err := m.registry.LookupByNameWithMappings(typeName, currentNamespace, m.namespaceMappings)
 	if err != nil {
 		return "", nil, fmt.Errorf("type '%s' not found: %w", typeName, err)
+	}
+
+	// If this is an interface with no serializable members, return a sentinel
+	// error so the caller can skip this field/property without failing the whole type.
+	if class.IsInterface && !class.HasSerializableMembers() {
+		return "", nil, ErrEmptyInterface
 	}
 
 	// Check if type's namespace has a mapping

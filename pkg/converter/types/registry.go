@@ -221,3 +221,39 @@ func (r *Registry) mergeClasses(existing, new *ClassInfo) *ClassInfo {
 
 	return merged
 }
+
+// HasSerializableMembers returns true if the class has any members that would
+// be serialized (public fields, public properties with getters, or private
+// members with JsonProperty). This is the serializable-aware definition of
+// "non-empty" used to decide whether an interface type should be emitted.
+func (c *ClassInfo) HasSerializableMembers() bool {
+	for _, f := range c.Fields {
+		if isSerializableMember(f.Modifiers, f.Tags) {
+			return true
+		}
+	}
+	for _, p := range c.Properties {
+		if p.HasGetter && isSerializableMember(p.Modifiers, p.Tags) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSerializableMember returns true if the member should be included in serialization.
+// A member is serializable if it's public, or if it has a JsonProperty tag.
+func isSerializableMember(modifiers []string, tags []string) bool {
+	// Check for public modifier
+	for _, mod := range modifiers {
+		if strings.EqualFold(mod, "public") {
+			return true
+		}
+	}
+	// Check for JsonProperty tag (makes private members serializable)
+	for _, tag := range tags {
+		if strings.EqualFold(tag, "JsonProperty") {
+			return true
+		}
+	}
+	return false
+}
