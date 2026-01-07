@@ -220,8 +220,17 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 		return
 	}
 
-	// Only include public fields - skip private, protected, internal fields
+	// Include non-public fields if they have [JsonProperty]
+	// This matches Newtonsoft.Json behavior where a private field annotated with [JsonProperty]
+	// is still serialized.
+	hasJsonProperty := p.hasAttribute(node, source, "JsonProperty")
+
+	// Only include public fields unless explicitly opted-in via [JsonProperty]
 	modifiers := p.extractModifiers(node, source)
+	// In C#, interface members are implicitly public.
+	if class != nil && class.IsInterface && len(modifiers) == 0 {
+		modifiers = []string{"public"}
+	}
 	isPublic := false
 	isConst := false
 	isStatic := false
@@ -241,7 +250,7 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 			isOverride = true
 		}
 	}
-	if !isPublic {
+	if !isPublic && !hasJsonProperty {
 		return
 	}
 
@@ -309,11 +318,15 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 
 		if nameNode != nil {
 			fieldName := p.getNodeText(nameNode, source)
+			tags := make([]string, 0)
+			if hasJsonProperty {
+				tags = append(tags, "JsonProperty")
+			}
 			class.Fields = append(class.Fields, types.FieldInfo{
 				Name:      fieldName,
 				Type:      fieldType,
-				Tags:      make([]string, 0),
-				Modifiers: p.extractModifiers(node, source),
+				Tags:      tags,
+				Modifiers: modifiers,
 			})
 		}
 	}
@@ -326,11 +339,18 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 		return
 	}
 
-	// Only include public properties and skip override/virtual/abstract properties
+	// Include non-public properties if they have [JsonProperty]
+	hasJsonProperty := p.hasAttribute(node, source, "JsonProperty")
+
+	// Only include public properties unless explicitly opted-in via [JsonProperty],
+	// and skip override properties
 	modifiers := p.extractModifiers(node, source)
+	// In C#, interface members are implicitly public.
+	if class != nil && class.IsInterface && len(modifiers) == 0 {
+		modifiers = []string{"public"}
+	}
 	isPublic := false
 	isOverride := false
-	isVirtual := false
 	isStatic := false
 	for _, modifier := range modifiers {
 		switch modifier {
@@ -338,25 +358,18 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 			isPublic = true
 		case "override":
 			isOverride = true
-		case "virtual":
-			isVirtual = true
 		case "static":
 			isStatic = true
 		}
 	}
 
-	// Skip non-public properties
-	if !isPublic {
+	// Skip non-public properties unless explicitly opted-in via [JsonProperty]
+	if !isPublic && !hasJsonProperty {
 		return
 	}
 
 	// Skip override properties as they are inherited members
 	if isOverride {
-		return
-	}
-
-	// Skip virtual properties as they are typically part of inheritance hierarchy
-	if isVirtual {
 		return
 	}
 
@@ -398,10 +411,15 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 		}
 	}
 
+	tags := make([]string, 0)
+	if hasJsonProperty {
+		tags = append(tags, "JsonProperty")
+	}
 	class.Properties = append(class.Properties, types.PropertyInfo{
 		Name:      propName,
 		Type:      propType,
-		Modifiers: p.extractModifiers(node, source),
+		Tags:      tags,
+		Modifiers: modifiers,
 		HasGetter: hasGetter,
 		HasSetter: hasSetter,
 	})

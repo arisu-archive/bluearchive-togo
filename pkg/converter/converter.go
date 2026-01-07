@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
 	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
@@ -204,6 +205,12 @@ func (c *Converter) generateCode(classes []*types.ClassInfo, registry *types.Reg
 		content, err := gen.GenerateFile(class)
 		if err != nil {
 			return fmt.Errorf("failed to generate code for %s: %w", class.Name, err)
+		}
+
+		// Skip writing if the generated content is empty (e.g., empty interfaces, classes with no serializable members)
+		if strings.TrimSpace(content) == "" {
+			c.logger.Debugf("Skipping empty type: %s", class.Name)
+			continue
 		}
 
 		// Write to file

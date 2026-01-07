@@ -48,6 +48,7 @@ func NewGenerator(mapper *types.Mapper, packageName string, opts ...GeneratorOpt
 	g.generators = []TypeGenerator{
 		NewEnumGenerator(mapper),
 		NewKeyedCollectionGenerator(mapper),
+		NewCollectionGenerator(mapper),
 		NewStructGenerator(mapper, g.omitEmpty, g.omitZero), // Fallback - check last
 	}
 
@@ -62,6 +63,10 @@ func (g *Generator) GenerateFile(class *types.ClassInfo) (string, error) {
 			code, err := gen.Generate(class)
 			if err != nil {
 				return "", err
+			}
+			// If no code was generated (empty type), return empty string
+			if code.Code == "" {
+				return "", nil
 			}
 			return g.assembler.AssembleFile(code), nil
 		}

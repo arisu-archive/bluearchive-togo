@@ -1,16 +1,32 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 )
+
+// ErrEmptyInterface is returned when a type resolves to an interface with no
+// serializable members. Callers should skip such fields/properties gracefully.
+var ErrEmptyInterface = errors.New("empty interface")
 
 // Mapper handles C# to Go type conversion
 type Mapper struct {
 	registry          *Registry
 	namespaceMappings map[string]string // C# namespace -> Go import path
 	importAliases     map[string]string // Go import path -> alias
+}
+
+// Registry returns the underlying type registry.
+// This is used by generators for small generation-time decisions.
+func (m *Mapper) Registry() *Registry {
+	return m.registry
+}
+
+// NamespaceMappings returns configured namespace->importPath mappings.
+func (m *Mapper) NamespaceMappings() map[string]string {
+	return m.namespaceMappings
 }
 
 // NewMapper creates a new type mapper
@@ -93,7 +109,9 @@ func (m *Mapper) mapGenericType(csType string, currentNamespace string, currentC
 
 	// Map generic type based on generic name
 	switch genericName {
-	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection", "KeyedCollection":
+	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection",
+		"Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection",
+		"KeyedCollection":
 		return m.mapCollectionType(genericName, args, currentNamespace, currentClass)
 
 	case "Dictionary", "IDictionary", "IReadOnlyDictionary":
@@ -155,7 +173,8 @@ func (m *Mapper) parseGenericArgs(argsStr string) ([]string, error) {
 	return args, nil
 }
 
-// mapCollectionType handles collection types: List, IEnumerable, IList, ICollection, IReadOnlyList, IReadOnlyCollection, KeyedCollection
+// mapCollectionType handles collection types: List, IEnumerable, IList, ICollection, IReadOnlyList, IReadOnlyCollection,
+// Collection, ObservableCollection, ReadOnlyCollection, ReadOnlyObservableCollection, KeyedCollection
 func (m *Mapper) mapCollectionType(genericName string, args []string, currentNamespace string, currentClass string) (string, []string, error) {
 	var elemType string
 	var elemImports []string
@@ -187,9 +206,15 @@ func (m *Mapper) mapDictionaryType(genericName string, args []string, currentNam
 		return "", nil, fmt.Errorf("expected 2 type arguments for %s, got %d", genericName, len(args))
 	}
 
-	keyType, keyImports, err := m.MapTypeWithContext(args[0], currentNamespace, currentClass)
-	if err != nil {
-		return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
+	// Check if the key type is an enum - if so, use string as the key type
+	keyType := "string"
+	var keyImports []string
+	if !m.isEnumType(args[0], currentNamespace, currentClass) {
+		var err error
+		keyType, keyImports, err = m.MapTypeWithContext(args[0], currentNamespace, currentClass)
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to map %s key type ('%s'): %w", genericName, args[0], err)
+		}
 	}
 
 	valueType, valueImports, err := m.MapTypeWithContext(args[1], currentNamespace, currentClass)
@@ -310,6 +335,12 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 		return "", nil, fmt.Errorf("type '%s' not found: %w", typeName, err)
 	}
 
+	// If this is an interface with no serializable members, return a sentinel
+	// error so the caller can skip this field/property without failing the whole type.
+	if class.IsInterface && !class.HasSerializableMembers() {
+		return "", nil, ErrEmptyInterface
+	}
+
 	// Check if type's namespace has a mapping
 	if class.Namespace != "" {
 		if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
@@ -335,6 +366,37 @@ func (m *Mapper) getPackageNameOrAlias(importPath string) string {
 // GetAlias returns the alias for the given import path, or empty string if no alias is defined
 func (m *Mapper) GetAlias(importPath string) string {
 	return m.importAliases[importPath]
+}
+
+// isEnumType checks if a type name refers to an enum type in the registry
+func (m *Mapper) isEnumType(typeName string, currentNamespace string, currentClass string) bool {
+	typeName = strings.TrimSpace(typeName)
+
+	// Check if it's a primitive type - primitives are not enums
+	if _, ok := primitiveTypeMap[typeName]; ok {
+		return false
+	}
+
+	// Check if it's a generic type parameter - not an enum
+	if m.isGenericTypeParameter(typeName) {
+		return false
+	}
+
+	// If we have a current class context, check for nested types first
+	if currentClass != "" {
+		nestedTypeName := currentClass + "_" + typeName
+		if class, err := m.registry.LookupByNameWithMappings(nestedTypeName, currentNamespace, m.namespaceMappings); err == nil {
+			return class.IsEnum
+		}
+	}
+
+	// Try to lookup the type in the registry
+	class, err := m.registry.LookupByNameWithMappings(typeName, currentNamespace, m.namespaceMappings)
+	if err != nil {
+		return false
+	}
+
+	return class.IsEnum
 }
 
 // isGenericTypeParameter checks if a type name looks like a generic parameter

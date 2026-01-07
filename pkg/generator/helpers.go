@@ -24,6 +24,19 @@ func toExportedName(name string) string {
 	return string(runes)
 }
 
+// toLowerCamelName converts a name to lowerCamelCase.
+// Used for members that are serialized via JsonProperty but not public in C#,
+// to better match typical JSON naming conventions and avoid exporting internal fields.
+func toLowerCamelName(name string) string {
+	if name == "" {
+		return name
+	}
+
+	runes := []rune(name)
+	runes[0] = unicode.ToLower(runes[0])
+	return string(runes)
+}
+
 // isStatic checks if a method is static
 func isStatic(modifiers []string) bool {
 	for _, mod := range modifiers {
@@ -67,6 +80,22 @@ func isEvent(modifiers []string) bool {
 	return false
 }
 
+func hasTag(tags []string, want string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// includeMember returns true if the member should be generated into the Go struct.
+// Default behavior is public-only, but private members annotated with [JsonProperty]
+// are treated as serializable and should be included.
+func includeMember(modifiers []string, tags []string) bool {
+	return isPublicMember(modifiers) || hasTag(tags, "JsonProperty")
+}
+
 // shouldSkipBaseType determines if a base type should be skipped in struct embedding
 func shouldSkipBaseType(goType string) bool {
 	// Skip map/slice base types - Go doesn't support embedding them
@@ -76,8 +105,8 @@ func shouldSkipBaseType(goType string) bool {
 // iteratePublicFields iterates over public fields in a class
 func iteratePublicFields(class *types.ClassInfo, fn func(field types.FieldInfo) error) error {
 	for _, field := range class.Fields {
-		// Skip private fields, compiler-generated backing fields, static fields, and events
-		if !isPublicMember(field.Modifiers) || isStatic(field.Modifiers) || isEvent(field.Modifiers) {
+		// Skip non-serializable fields, static fields, and events
+		if !includeMember(field.Modifiers, field.Tags) || isStatic(field.Modifiers) || isEvent(field.Modifiers) {
 			continue
 		}
 		if err := fn(field); err != nil {
@@ -90,8 +119,8 @@ func iteratePublicFields(class *types.ClassInfo, fn func(field types.FieldInfo) 
 // iteratePublicProperties iterates over public properties in a class
 func iteratePublicProperties(class *types.ClassInfo, fn func(prop types.PropertyInfo) error) error {
 	for _, prop := range class.Properties {
-		// Skip private properties, properties without public getters, static properties, and events
-		if !isPublicMember(prop.Modifiers) || !prop.HasGetter || isStatic(prop.Modifiers) || isEvent(prop.Modifiers) {
+		// Skip non-serializable properties, properties without getters, static properties, and events
+		if !includeMember(prop.Modifiers, prop.Tags) || !prop.HasGetter || isStatic(prop.Modifiers) || isEvent(prop.Modifiers) {
 			continue
 		}
 		if err := fn(prop); err != nil {

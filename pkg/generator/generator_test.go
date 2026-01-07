@@ -1,10 +1,14 @@
 package generator
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+	"github.com/arisu-archive/bluearchive-togo/pkg/parser"
 )
 
 func createTestMapper() *types.Mapper {
@@ -391,5 +395,121 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestParser_PrivateJsonPropertyIncluded(t *testing.T) {
+	// This test validates Newtonsoft.Json-like behavior:
+	// private members are generally ignored unless annotated with [JsonProperty].
+
+	cs := `
+using Newtonsoft.Json;
+
+namespace Test {
+    public class Example {
+        [JsonProperty]
+        private long rawValue;
+
+        private int ignored;
+
+        public int PublicValue;
+    }
+}
+`
+
+	tmpDir := t.TempDir()
+	csPath := filepath.Join(tmpDir, "example.cs")
+	if err := os.WriteFile(csPath, []byte(cs), 0o600); err != nil {
+		t.Fatalf("failed to write temp cs file: %v", err)
+	}
+
+	p := parser.NewParser()
+	classes, err := p.ParseFile(context.Background(), csPath)
+	if err != nil {
+		t.Fatalf("ParseFile error = %v", err)
+	}
+	if len(classes) != 1 {
+		t.Fatalf("expected 1 class, got %d", len(classes))
+	}
+
+	mapper := createTestMapper()
+	gen := NewGenerator(mapper, "test")
+	result, err := gen.GenerateFile(classes[0])
+	if err != nil {
+		t.Fatalf("GenerateFile error = %v", err)
+	}
+
+	// Included because of [JsonProperty]. In Go it must be exported for encoding/json,
+	// but the JSON name should still be lowerCamel.
+	if !strings.Contains(result, "RawValue int64") {
+		t.Fatalf("expected generated code to include opted-in private field RawValue, got:\n%s", result)
+	}
+	// And it should have an explicit name in the json tag
+	if !strings.Contains(result, "RawValue int64 `json:\"rawValue\"") && !strings.Contains(result, "RawValue int64 `json:\"rawValue,") {
+		t.Fatalf("expected json tag to include explicit name 'rawValue' for RawValue, got:\n%s", result)
+	}
+	// Also include public field
+	if !strings.Contains(result, "PublicValue int32") {
+		t.Fatalf("expected generated code to include PublicValue, got:\n%s", result)
+	}
+	// Still skip other private fields
+	if strings.Contains(result, "Ignored") {
+		t.Fatalf("did not expect generated code to include private field Ignored, got:\n%s", result)
+	}
+}
+
+func TestParser_InterfaceMembersImplicitlyPublic(t *testing.T) {
+	cs := `
+namespace Test {
+    public interface ITBGItemInfo {
+        long UniqueId { get; }
+        int EncounterCount { get; }
+		string GetItemDesc(string localizeEtcData);
+    }
+}
+`
+
+	tmpDir := t.TempDir()
+	csPath := filepath.Join(tmpDir, "iface.cs")
+	if err := os.WriteFile(csPath, []byte(cs), 0o600); err != nil {
+		t.Fatalf("failed to write temp cs file: %v", err)
+	}
+
+	p := parser.NewParser()
+	classes, err := p.ParseFile(context.Background(), csPath)
+	if err != nil {
+		t.Fatalf("ParseFile error = %v", err)
+	}
+
+	// Find the interface type (parser returns multiple types from one file)
+	var iface *types.ClassInfo
+	for _, c := range classes {
+		if c.Name == "ITBGItemInfo" {
+			iface = c
+			break
+		}
+	}
+	if iface == nil {
+		t.Fatalf("expected to find ITBGItemInfo in parsed classes")
+	}
+	if !iface.IsInterface {
+		t.Fatalf("expected ITBGItemInfo to be marked as interface")
+	}
+
+	mapper := createTestMapper()
+	gen := NewGenerator(mapper, "test")
+	result, err := gen.GenerateFile(iface)
+	if err != nil {
+		t.Fatalf("GenerateFile error = %v", err)
+	}
+
+	// Properties inside interface should be treated as public even without explicit modifiers.
+	for _, want := range []string{
+		"UniqueId int64",
+		"EncounterCount int32",
+	} {
+		if !strings.Contains(result, want) {
+			t.Fatalf("expected generated code to include %q, got:\n%s", want, result)
+		}
 	}
 }
