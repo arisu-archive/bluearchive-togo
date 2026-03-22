@@ -186,7 +186,7 @@ graph TD
 | `double` | `float64` | |
 | `DateTime` | `MxTime` | Custom time type with JSON marshaling |
 | `List<T>` | `[]T` | Slice conversion |
-| `Dictionary<K,V>` | `map[K]V` | Map conversion |
+| `Dictionary<K,V>` | `*mapx.OrderedMap[K, V]` | Map conversion as C# preserves insertion order |
 | `T?` (nullable) | `*T` | Pointer for nullability |
 | Custom classes | Package qualified | Auto-resolved |
 
