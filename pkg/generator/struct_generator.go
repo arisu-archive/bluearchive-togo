@@ -104,6 +104,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			allImports[imp] = true
 		}
 
+		// If the field has [JsonConverter(typeof(StringEnumConverter))], the wire
+		// format is a string, so override the Go type to string.
+		if hasTag(field.Tags, "StringEnumConverter") {
+			goType = "string"
+		}
+
 		isJsonPropertyPrivate := !isPublicMember(field.Modifiers) && hasTag(field.Tags, "JsonProperty")
 		fieldName := toExportedName(field.Name)
 		jsonName := ""
@@ -133,6 +139,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		}
 		for _, imp := range propImports {
 			allImports[imp] = true
+		}
+
+		// If the property has [JsonConverter(typeof(StringEnumConverter))], the
+		// wire format is a string, so override the Go type to string.
+		if hasTag(prop.Tags, "StringEnumConverter") {
+			goType = "string"
 		}
 
 		isJsonPropertyPrivate := !isPublicMember(prop.Modifiers) && hasTag(prop.Tags, "JsonProperty")

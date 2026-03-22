@@ -129,6 +129,9 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 
 	// For enums, extract enum members
 	if isEnum {
+		if p.hasAttribute(node, source, "StringEnumConverter") {
+			class.IsStringEnum = true
+		}
 		bodyNode := node.ChildByFieldName("body")
 		if bodyNode != nil {
 			p.extractEnumMembers(bodyNode, source, class)
@@ -322,6 +325,9 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 			if hasJsonProperty {
 				tags = append(tags, "JsonProperty")
 			}
+			if p.hasAttribute(node, source, "StringEnumConverter") {
+				tags = append(tags, "StringEnumConverter")
+			}
 			class.Fields = append(class.Fields, types.FieldInfo{
 				Name:      fieldName,
 				Type:      fieldType,
@@ -414,6 +420,9 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 	tags := make([]string, 0)
 	if hasJsonProperty {
 		tags = append(tags, "JsonProperty")
+	}
+	if p.hasAttribute(node, source, "StringEnumConverter") {
+		tags = append(tags, "StringEnumConverter")
 	}
 	class.Properties = append(class.Properties, types.PropertyInfo{
 		Name:      propName,
