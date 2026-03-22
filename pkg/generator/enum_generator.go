@@ -25,6 +25,37 @@ func (g *EnumGenerator) CanHandle(class *types.ClassInfo) bool {
 
 // Generate produces the enum type definition
 func (g *EnumGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, error) {
+	if class.IsStringEnum {
+		return g.generateStringEnum(class)
+	}
+	return g.generateIntEnum(class)
+}
+
+// generateStringEnum produces a string-typed enum for types annotated with
+// [JsonConverter(typeof(StringEnumConverter))]. The wire format uses the
+// member name as the string value.
+func (g *EnumGenerator) generateStringEnum(class *types.ClassInfo) (*GeneratedCode, error) {
+	var builder strings.Builder
+
+	builder.WriteString(fmt.Sprintf("type %s string\n", class.Name))
+
+	if len(class.EnumValues) > 0 {
+		builder.WriteString("\nconst (\n")
+		for _, enumVal := range class.EnumValues {
+			builder.WriteString(fmt.Sprintf("\t%s_%s %s = \"%s\"\n",
+				class.Name, enumVal.Name, class.Name, enumVal.Name))
+		}
+		builder.WriteString(")\n")
+	}
+
+	return &GeneratedCode{
+		Code:    builder.String(),
+		Imports: nil,
+	}, nil
+}
+
+// generateIntEnum produces the default numeric enum type definition.
+func (g *EnumGenerator) generateIntEnum(class *types.ClassInfo) (*GeneratedCode, error) {
 	var builder strings.Builder
 
 	// Check if enum has explicit base type

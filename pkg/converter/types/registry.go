@@ -12,15 +12,16 @@ type Registry struct {
 
 // ClassInfo represents a parsed C# class (imported to avoid circular dependency)
 type ClassInfo struct {
-	Name        string
-	Namespace   string
-	BaseTypes   []string
-	Fields      []FieldInfo
-	Properties  []PropertyInfo
-	Methods     []MethodInfo
-	EnumValues  []EnumValue
-	IsInterface bool
-	IsEnum      bool
+	Name         string
+	Namespace    string
+	BaseTypes    []string
+	Fields       []FieldInfo
+	Properties   []PropertyInfo
+	Methods      []MethodInfo
+	EnumValues   []EnumValue
+	IsInterface  bool
+	IsEnum       bool
+	IsStringEnum bool // [JsonConverter(typeof(StringEnumConverter))] on enum declaration
 }
 
 type FieldInfo struct {

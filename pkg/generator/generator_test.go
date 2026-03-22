@@ -90,6 +90,49 @@ func TestEnumGenerator_Generate(t *testing.T) {
 	}
 }
 
+func TestEnumGenerator_GenerateStringEnum(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewEnumGenerator(mapper)
+
+	class := &types.ClassInfo{
+		Name:         "GroupTag",
+		IsEnum:       true,
+		IsStringEnum: true,
+		EnumValues: []types.EnumValue{
+			{Name: "None", Value: "0"},
+			{Name: "Group01", Value: "1"},
+			{Name: "Group02", Value: "2"},
+		},
+	}
+
+	code, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	if len(code.Imports) > 0 {
+		t.Errorf("Generate() imports = %v, expected nil or empty", code.Imports)
+	}
+
+	expectedSubstrings := []string{
+		"type GroupTag string",
+		`GroupTag_None GroupTag = "None"`,
+		`GroupTag_Group01 GroupTag = "Group01"`,
+		`GroupTag_Group02 GroupTag = "Group02"`,
+	}
+
+	for _, substr := range expectedSubstrings {
+		if !strings.Contains(code.Code, substr) {
+			t.Errorf("Generate() code does not contain expected substring: %s\nGot:\n%s", substr, code.Code)
+		}
+	}
+
+	// Ensure no int32 appears
+	if strings.Contains(code.Code, "int32") {
+		t.Errorf("Generate() string enum should not contain int32, got:\n%s", code.Code)
+	}
+}
+
 func TestStructGenerator_CanHandle(t *testing.T) {
 	mapper := createTestMapper()
 	gen := NewStructGenerator(mapper, false, false)
