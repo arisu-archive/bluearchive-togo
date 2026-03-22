@@ -118,7 +118,8 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			// Keep PascalCase field name but force json name to lowerCamel.
 			jsonName = toLowerCamelName(field.Name)
 		}
-		jsonTag := g.buildJSONTag(jsonName)
+		applyOmit := shouldApplyOmitTags(field.Type, g.mapper.Registry(), class.Namespace)
+		jsonTag := g.buildJSONTag(jsonName, applyOmit)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
 	})
@@ -154,7 +155,8 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			// Same as fields: exported in Go, explicit lowerCamel json name.
 			jsonName = toLowerCamelName(prop.Name)
 		}
-		jsonTag := g.buildJSONTag(jsonName)
+		applyOmit := shouldApplyOmitTags(prop.Type, g.mapper.Registry(), class.Namespace)
+		jsonTag := g.buildJSONTag(jsonName, applyOmit)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", propName, goType, jsonTag))
 		return nil
 	})
@@ -178,17 +180,19 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 
 // buildJSONTag generates a JSON struct tag. If jsonName is empty, it will emit
 // `json:",omitempty"` style tags (no explicit name). If jsonName is non-empty,
-// it will emit `json:"name,omitempty"`.
-func (g *StructGenerator) buildJSONTag(jsonName string) string {
-	if jsonName == "" && !g.omitEmpty && !g.omitZero {
+// it will emit `json:"name,omitempty"`. The applyOmit parameter controls whether
+// omitempty/omitzero flags are included; when false, only the explicit name (if any)
+// is emitted. This prevents non-nullable reference types from being omitted.
+func (g *StructGenerator) buildJSONTag(jsonName string, applyOmit bool) string {
+	if jsonName == "" && (!applyOmit || (!g.omitEmpty && !g.omitZero)) {
 		return "" // No JSON tags needed
 	}
 
 	var flags []string
-	if g.omitEmpty {
+	if applyOmit && g.omitEmpty {
 		flags = append(flags, "omitempty")
 	}
-	if g.omitZero {
+	if applyOmit && g.omitZero {
 		flags = append(flags, "omitzero")
 	}
 

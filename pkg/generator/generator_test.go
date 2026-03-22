@@ -359,10 +359,11 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 	mapper := createTestMapper()
 
 	tests := []struct {
-		name          string
-		omitEmpty     bool
-		omitZero      bool
-		expectStrings []string
+		name             string
+		omitEmpty        bool
+		omitZero         bool
+		expectStrings    []string
+		notExpectStrings []string
 	}{
 		{
 			name:      "no JSON tags",
@@ -374,21 +375,27 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 			},
 		},
 		{
-			name:      "with omitempty",
+			name:      "with omitempty - value type gets tag, reference type does not",
 			omitEmpty: true,
 			omitZero:  false,
 			expectStrings: []string{
-				"Name string `json:\",omitempty\"`",
-				"Age int32 `json:\",omitempty\"`",
+				"Name string\n",                   // string is reference type - no omit
+				"Age int32 `json:\",omitempty\"`", // int is value type - gets omit
+			},
+			notExpectStrings: []string{
+				"Name string `json:\",omitempty\"`", // string should NOT get omit
 			},
 		},
 		{
-			name:      "with omitzero",
+			name:      "with omitzero - value type gets tag, reference type does not",
 			omitEmpty: false,
 			omitZero:  true,
 			expectStrings: []string{
+				"Name string\n",                  // string is reference type - no omit
+				"Age int32 `json:\",omitzero\"`", // int is value type - gets omit
+			},
+			notExpectStrings: []string{
 				"Name string `json:\",omitzero\"`",
-				"Age int32 `json:\",omitzero\"`",
 			},
 		},
 		{
@@ -396,8 +403,11 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 			omitEmpty: true,
 			omitZero:  true,
 			expectStrings: []string{
-				"Name string `json:\",omitempty,omitzero\"`",
-				"Age int32 `json:\",omitempty,omitzero\"`",
+				"Name string\n", // string is reference type - no omit
+				"Age int32 `json:\",omitempty,omitzero\"`", // int is value type - gets both
+			},
+			notExpectStrings: []string{
+				"Name string `json:",
 			},
 		},
 	}
@@ -435,6 +445,11 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 			for _, substr := range tt.expectStrings {
 				if !strings.Contains(result.Code, substr) {
 					t.Errorf("Generate() code does not contain expected substring: %s\nGot:\n%s", substr, result.Code)
+				}
+			}
+			for _, substr := range tt.notExpectStrings {
+				if strings.Contains(result.Code, substr) {
+					t.Errorf("Generate() code should NOT contain substring: %s\nGot:\n%s", substr, result.Code)
 				}
 			}
 		})
@@ -554,5 +569,130 @@ namespace Test {
 		if !strings.Contains(result, want) {
 			t.Fatalf("expected generated code to include %q, got:\n%s", want, result)
 		}
+	}
+}
+
+func TestShouldApplyOmitTags(t *testing.T) {
+	registry := types.NewRegistry()
+	// Register an enum type for lookup
+	registry.Register(&types.ClassInfo{
+		Name:      "MyEnum",
+		Namespace: "Test",
+		IsEnum:    true,
+	})
+
+	tests := []struct {
+		name      string
+		csType    string
+		namespace string
+		expected  bool
+	}{
+		// Value types - should get omit tags
+		{"int", "int", "Test", true},
+		{"long", "long", "Test", true},
+		{"bool", "bool", "Test", true},
+		{"float", "float", "Test", true},
+		{"double", "double", "Test", true},
+		{"DateTime", "DateTime", "Test", true},
+		{"TimeSpan", "TimeSpan", "Test", true},
+		{"byte", "byte", "Test", true},
+		{"char", "char", "Test", true},
+		{"decimal", "decimal", "Test", true},
+		{"enum type", "MyEnum", "Test", true},
+
+		// Nullable types - should get omit tags
+		{"nullable int", "int?", "Test", true},
+		{"nullable string", "string?", "Test", true},
+		{"nullable list", "List<int>?", "Test", true},
+		{"Nullable<DateTime>", "Nullable<DateTime>", "Test", true},
+		{"nullable dict", "Dictionary<string, int>?", "Test", true},
+
+		// Non-nullable reference types - should NOT get omit tags
+		{"string", "string", "Test", false},
+		{"List<int>", "List<int>", "Test", false},
+		{"Dictionary<string,int>", "Dictionary<string, int>", "Test", false},
+		{"array int[]", "int[]", "Test", false},
+		{"unknown class", "SomeClass", "Test", false},
+		{"object", "object", "Test", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := shouldApplyOmitTags(tt.csType, registry, tt.namespace)
+			if result != tt.expected {
+				t.Errorf("shouldApplyOmitTags(%q) = %v, expected %v", tt.csType, result, tt.expected)
+			}
+		})
+	}
+}
+
+func TestStructGenerator_OmitTagsByType(t *testing.T) {
+	registry := types.NewRegistry()
+	// Register an enum for the test
+	registry.Register(&types.ClassInfo{
+		Name:      "StatusEnum",
+		Namespace: "Test",
+		IsEnum:    true,
+	})
+	mapper := types.NewMapper(registry, make(map[string]string), make(map[string]string))
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "MixedTypes",
+		Namespace: "Test",
+		IsEnum:    false,
+		Fields: []types.FieldInfo{
+			{Name: "Id", Type: "int", Modifiers: []string{"public"}},
+			{Name: "Name", Type: "string", Modifiers: []string{"public"}},
+			{Name: "Active", Type: "bool", Modifiers: []string{"public"}},
+			{Name: "Score", Type: "long", Modifiers: []string{"public"}},
+		},
+		Properties: []types.PropertyInfo{
+			{Name: "Items", Type: "List<int>", Modifiers: []string{"public"}, HasGetter: true},
+			{Name: "NullableId", Type: "int?", Modifiers: []string{"public"}, HasGetter: true},
+			{Name: "NullableName", Type: "string?", Modifiers: []string{"public"}, HasGetter: true},
+			{Name: "Status", Type: "StatusEnum", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	}
+
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	// Value types should have omit tags
+	expectWithOmit := []string{
+		"Id int32 `json:\",omitempty,omitzero\"`",
+		"Active bool `json:\",omitempty,omitzero\"`",
+		"Score int64 `json:\",omitempty,omitzero\"`",
+	}
+	for _, s := range expectWithOmit {
+		if !strings.Contains(result.Code, s) {
+			t.Errorf("expected value type to have omit tags: %s\nGot:\n%s", s, result.Code)
+		}
+	}
+
+	// Nullable types should have omit tags
+	expectNullableOmit := []string{
+		"NullableId *int32 `json:\",omitempty,omitzero\"`",
+		"NullableName *string `json:\",omitempty,omitzero\"`",
+	}
+	for _, s := range expectNullableOmit {
+		if !strings.Contains(result.Code, s) {
+			t.Errorf("expected nullable type to have omit tags: %s\nGot:\n%s", s, result.Code)
+		}
+	}
+
+	// Enum types should have omit tags
+	if !strings.Contains(result.Code, "Status StatusEnum `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected enum type to have omit tags\nGot:\n%s", result.Code)
+	}
+
+	// Non-nullable reference types should NOT have omit tags
+	if !strings.Contains(result.Code, "Name string\n") {
+		t.Errorf("expected non-nullable string to have no omit tags\nGot:\n%s", result.Code)
+	}
+	if !strings.Contains(result.Code, "Items []int32\n") {
+		t.Errorf("expected non-nullable List<int> to have no omit tags\nGot:\n%s", result.Code)
 	}
 }

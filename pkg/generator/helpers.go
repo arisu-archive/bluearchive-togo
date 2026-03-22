@@ -175,6 +175,45 @@ func DerivePackageName(namespace string, outputDir string) string {
 	return "main"
 }
 
+// csValueTypes contains C# primitive value types. These are safe to omit because
+// a missing field deserializes to the type's default (0, false, etc.) in C#.
+var csValueTypes = map[string]bool{
+	"int": true, "long": true, "short": true, "byte": true, "sbyte": true,
+	"uint": true, "ulong": true, "ushort": true,
+	"float": true, "double": true, "decimal": true,
+	"bool": true, "char": true,
+	"DateTime": true, "System.DateTime": true,
+	"TimeSpan": true, "System.TimeSpan": true,
+}
+
+// isCSNullableType returns true if the C# type is explicitly nullable (T? or Nullable<T>).
+func isCSNullableType(csType string) bool {
+	return strings.HasSuffix(csType, "?") || strings.HasPrefix(csType, "Nullable<")
+}
+
+// isCSValueType returns true if the C# type is a value type (primitives, enums).
+// Value types are safe with omitempty/omitzero because missing → default value in C#.
+func isCSValueType(csType string, registry *types.Registry, namespace string) bool {
+	if csValueTypes[csType] {
+		return true
+	}
+	// Check if it's an enum in the registry
+	if registry != nil {
+		if class, err := registry.LookupByNameWithMappings(csType, namespace, nil); err == nil {
+			return class.IsEnum
+		}
+	}
+	return false
+}
+
+// shouldApplyOmitTags decides whether omitempty/omitzero tags should be applied.
+// Returns true for nullable types and value types. Returns false for non-nullable
+// reference types (List, Dictionary, string, arrays, custom classes) because omitting
+// them causes null on the C# side, leading to NullReferenceException.
+func shouldApplyOmitTags(csType string, registry *types.Registry, namespace string) bool {
+	return isCSNullableType(csType) || isCSValueType(csType, registry, namespace)
+}
+
 // sanitizePackageName ensures package name is valid
 func sanitizePackageName(name string) string {
 	// Remove invalid characters
