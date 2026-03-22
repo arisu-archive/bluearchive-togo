@@ -100,6 +100,11 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			return fmt.Errorf("in class '%s' (namespace: %s), field '%s' has type '%s': %w",
 				class.Name, class.Namespace, field.Name, field.Type, err)
 		}
+
+		// Skip fields typed as abstract classes (no polymorphic deserialization in Go).
+		if isAbstractType(field.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
+			return nil
+		}
 		for _, imp := range fieldImports {
 			allImports[imp] = true
 		}
@@ -137,6 +142,11 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			}
 			return fmt.Errorf("in class '%s' (namespace: %s), property '%s' has type '%s': %w",
 				class.Name, class.Namespace, prop.Name, prop.Type, err)
+		}
+
+		// Skip properties typed as abstract classes (no polymorphic deserialization in Go).
+		if isAbstractType(prop.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
+			return nil
 		}
 		for _, imp := range propImports {
 			allImports[imp] = true
