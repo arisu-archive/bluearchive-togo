@@ -92,6 +92,8 @@ ba-togo convert \
 | `--module` | `-m` | Go module base path for import paths | ✅ |
 | `--namespace` | `-n` | Target C# namespace to convert (supports wildcards) | ✅ |
 | `--map` | | Namespace mapping: `Namespace=importPath` or `Namespace=alias:importPath` | ❌ |
+| `--omit-empty` | | Add `omitempty` to JSON struct tags | ❌ |
+| `--omit-zero` | | Add `omitzero` to JSON struct tags | ❌ |
 
 ## Example Conversion
 
@@ -185,8 +187,12 @@ graph TD
 | `float` | `float32` | |
 | `double` | `float64` | |
 | `DateTime` | `MxTime` | Custom time type with JSON marshaling |
+| `TimeSpan` | `time.Duration` | Duration conversion |
 | `List<T>` | `[]T` | Slice conversion |
 | `Dictionary<K,V>` | `*mapx.OrderedMap[K, V]` | Map conversion as C# preserves insertion order |
+| `KeyValuePair<K,V>` | `struct{ Key K; Value V }` | Inline struct |
+| `Tuple<T1,T2,...>` | `struct{ Item1 T1; ... }` | Inline struct |
+| `TypedJsonWrapper<T>` | `T` | Unwrapped to inner type |
 | `T?` (nullable) | `*T` | Pointer for nullability |
 | Custom classes | Package qualified | Auto-resolved |
 
@@ -210,12 +216,10 @@ bluearchive-togo/
 ├── pkg/
 │   ├── converter/        # Main conversion logic
 │   │   ├── model/        # Data structures
-│   │   └── types/        # Type system
+│   │   └── types/        # Type system (registry, resolver, mapper)
 │   ├── generator/        # Go code generation
-│   ├── parser/           # C# parsing
+│   ├── parser/           # C# parsing (tree-sitter)
 │   └── writer/           # File output
-├── DEVELOPER_GUIDE.md    # Developer documentation
-├── SPECIFICATION.md      # Technical specification
 └── README.md             # This file
 ```
 
