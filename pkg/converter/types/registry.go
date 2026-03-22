@@ -22,6 +22,7 @@ type ClassInfo struct {
 	IsInterface  bool
 	IsEnum       bool
 	IsStringEnum bool // [JsonConverter(typeof(StringEnumConverter))] on enum declaration
+	IsAbstract   bool // abstract class — fields typed as abstract classes are skipped
 }
 
 type FieldInfo struct {

@@ -696,3 +696,115 @@ func TestStructGenerator_OmitTagsByType(t *testing.T) {
 		t.Errorf("expected non-nullable List<int> to have no omit tags\nGot:\n%s", result.Code)
 	}
 }
+
+func TestStructGenerator_SkipsAbstractTypedFields(t *testing.T) {
+	registry := types.NewRegistry()
+	// Register an abstract class
+	registry.Register(&types.ClassInfo{
+		Name:       "ResponsePacket",
+		Namespace:  "MX.NetworkProtocol",
+		IsAbstract: true,
+		Properties: []types.PropertyInfo{
+			{Name: "ServerTimeTicks", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	})
+	// Register a concrete class
+	registry.Register(&types.ClassInfo{
+		Name:      "CafeGetInfoResponse",
+		Namespace: "MX.NetworkProtocol",
+		Properties: []types.PropertyInfo{
+			{Name: "CafeId", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	})
+
+	mapper := types.NewMapper(registry, make(map[string]string), make(map[string]string))
+	gen := NewStructGenerator(mapper, false, false)
+
+	class := &types.ClassInfo{
+		Name:      "AccountLoginSyncResponse",
+		Namespace: "MX.NetworkProtocol",
+		BaseTypes: []string{"ResponsePacket"},
+		Properties: []types.PropertyInfo{
+			// This field is typed as an abstract class — should be skipped
+			{Name: "Responses", Type: "ResponsePacket", Modifiers: []string{"public"}, HasGetter: true},
+			// This field is typed as a concrete class — should be included
+			{Name: "CafeGetInfoResponse", Type: "CafeGetInfoResponse", Modifiers: []string{"public"}, HasGetter: true},
+			// Normal value type — should be included
+			{Name: "FriendCount", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	}
+
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	// Abstract-typed field should be skipped
+	if strings.Contains(result.Code, "Responses") {
+		t.Errorf("expected abstract-typed field 'Responses' to be skipped\nGot:\n%s", result.Code)
+	}
+
+	// Concrete class field should be present
+	if !strings.Contains(result.Code, "CafeGetInfoResponse CafeGetInfoResponse") {
+		t.Errorf("expected concrete class field to be present\nGot:\n%s", result.Code)
+	}
+
+	// Value type field should be present
+	if !strings.Contains(result.Code, "FriendCount int64") {
+		t.Errorf("expected value type field to be present\nGot:\n%s", result.Code)
+	}
+
+	// Abstract class itself should still be usable as embedded base type
+	if !strings.Contains(result.Code, "ResponsePacket\n") {
+		t.Errorf("expected abstract base type to be embedded\nGot:\n%s", result.Code)
+	}
+}
+
+func TestParser_DetectsAbstractClass(t *testing.T) {
+	cs := `
+namespace MX.NetworkProtocol {
+	public abstract class ResponsePacket {
+		public long ServerTimeTicks { get; set; }
+	}
+
+	public class ConcreteResponse {
+		public int Value { get; set; }
+	}
+}
+`
+	tmpDir := t.TempDir()
+	csPath := filepath.Join(tmpDir, "response.cs")
+	if err := os.WriteFile(csPath, []byte(cs), 0o600); err != nil {
+		t.Fatalf("failed to write temp cs file: %v", err)
+	}
+
+	p := parser.NewParser()
+	classes, err := p.ParseFile(context.Background(), csPath)
+	if err != nil {
+		t.Fatalf("ParseFile error = %v", err)
+	}
+
+	var abstractClass, concreteClass *types.ClassInfo
+	for _, c := range classes {
+		switch c.Name {
+		case "ResponsePacket":
+			abstractClass = c
+		case "ConcreteResponse":
+			concreteClass = c
+		}
+	}
+
+	if abstractClass == nil {
+		t.Fatal("expected to find ResponsePacket")
+	}
+	if !abstractClass.IsAbstract {
+		t.Error("expected ResponsePacket to be marked as abstract")
+	}
+
+	if concreteClass == nil {
+		t.Fatal("expected to find ConcreteResponse")
+	}
+	if concreteClass.IsAbstract {
+		t.Error("expected ConcreteResponse to NOT be marked as abstract")
+	}
+}

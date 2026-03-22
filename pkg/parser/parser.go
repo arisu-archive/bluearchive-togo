@@ -115,11 +115,22 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 	isInterface := node.Type() == "interface_declaration"
 	isEnum := node.Type() == "enum_declaration"
 
+	// Check if the class is abstract
+	isAbstract := false
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "modifier" && p.getNodeText(child, source) == "abstract" {
+			isAbstract = true
+			break
+		}
+	}
+
 	class := &types.ClassInfo{
 		Name:        name,
 		Namespace:   namespace,
 		IsInterface: isInterface,
 		IsEnum:      isEnum,
+		IsAbstract:  isAbstract,
 		BaseTypes:   make([]string, 0),
 		Fields:      make([]types.FieldInfo, 0),
 		Properties:  make([]types.PropertyInfo, 0),

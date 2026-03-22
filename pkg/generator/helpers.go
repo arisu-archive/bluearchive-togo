@@ -155,6 +155,20 @@ type errStopIteration struct{}
 
 func (errStopIteration) Error() string { return "stop iteration" }
 
+// isAbstractType checks if a C# type name resolves to an abstract class in the registry.
+// Used to skip fields/properties typed as abstract classes, since Go cannot
+// perform polymorphic deserialization.
+func isAbstractType(csType string, registry *types.Registry, namespace string, namespaceMappings map[string]string) bool {
+	if registry == nil {
+		return false
+	}
+	class, err := registry.LookupByNameWithMappings(csType, namespace, namespaceMappings)
+	if err != nil {
+		return false
+	}
+	return class.IsAbstract
+}
+
 // DerivePackageName derives a Go package name from a C# namespace or directory name
 func DerivePackageName(namespace string, outputDir string) string {
 	if namespace != "" {
