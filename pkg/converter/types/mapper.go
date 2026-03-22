@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const mapxImportPath = "github.com/arisu-archive/mapx"
+
 // ErrEmptyInterface is returned when a type resolves to an interface with no
 // serializable members. Callers should skip such fields/properties gracefully.
 var ErrEmptyInterface = errors.New("empty interface")
@@ -223,7 +225,8 @@ func (m *Mapper) mapDictionaryType(genericName string, args []string, currentNam
 	}
 
 	allImports := append(keyImports, valueImports...)
-	return fmt.Sprintf("map[%s]%s", keyType, valueType), allImports, nil
+	allImports = append(allImports, mapxImportPath)
+	return fmt.Sprintf("*mapx.OrderedMap[%s, %s]", keyType, valueType), allImports, nil
 }
 
 // mapKeyValuePairType handles KeyValuePair<K,V>
