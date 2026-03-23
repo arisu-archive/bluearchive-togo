@@ -580,6 +580,14 @@ func TestShouldApplyOmitTags(t *testing.T) {
 		Namespace: "Test",
 		IsEnum:    true,
 	})
+	// Register a concrete class for lookup
+	registry.Register(&types.ClassInfo{
+		Name:      "SessionKey",
+		Namespace: "Test",
+		Properties: []types.PropertyInfo{
+			{Name: "Token", Type: "string", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	})
 
 	tests := []struct {
 		name      string
@@ -607,7 +615,10 @@ func TestShouldApplyOmitTags(t *testing.T) {
 		{"Nullable<DateTime>", "Nullable<DateTime>", "Test", true},
 		{"nullable dict", "Dictionary<string, int>?", "Test", true},
 
-		// Non-nullable reference types - should NOT get omit tags
+		// Reference class types - should get omit tags (inherently nullable in C#)
+		{"known class", "SessionKey", "Test", true},
+
+		// Non-nullable reference types (collections, string, arrays) - should NOT get omit tags
 		{"string", "string", "Test", false},
 		{"List<int>", "List<int>", "Test", false},
 		{"Dictionary<string,int>", "Dictionary<string, int>", "Test", false},
@@ -618,7 +629,7 @@ func TestShouldApplyOmitTags(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := shouldApplyOmitTags(tt.csType, registry, tt.namespace)
+			result := shouldApplyOmitTags(tt.csType, registry, tt.namespace, nil)
 			if result != tt.expected {
 				t.Errorf("shouldApplyOmitTags(%q) = %v, expected %v", tt.csType, result, tt.expected)
 			}
@@ -744,9 +755,9 @@ func TestStructGenerator_SkipsAbstractTypedFields(t *testing.T) {
 		t.Errorf("expected abstract-typed field 'Responses' to be skipped\nGot:\n%s", result.Code)
 	}
 
-	// Concrete class field should be present
-	if !strings.Contains(result.Code, "CafeGetInfoResponse CafeGetInfoResponse") {
-		t.Errorf("expected concrete class field to be present\nGot:\n%s", result.Code)
+	// Concrete class field should be present as pointer (reference type is nullable in C#)
+	if !strings.Contains(result.Code, "CafeGetInfoResponse *CafeGetInfoResponse") {
+		t.Errorf("expected concrete class field to be present as pointer\nGot:\n%s", result.Code)
 	}
 
 	// Value type field should be present
@@ -757,6 +768,67 @@ func TestStructGenerator_SkipsAbstractTypedFields(t *testing.T) {
 	// Abstract class itself should still be usable as embedded base type
 	if !strings.Contains(result.Code, "ResponsePacket\n") {
 		t.Errorf("expected abstract base type to be embedded\nGot:\n%s", result.Code)
+	}
+}
+
+func TestStructGenerator_ReferenceClassFieldsAsPointers(t *testing.T) {
+	registry := types.NewRegistry()
+	// Register a concrete class (SessionKey)
+	registry.Register(&types.ClassInfo{
+		Name:      "SessionKey",
+		Namespace: "MX.GameLogic.DBModel",
+		Properties: []types.PropertyInfo{
+			{Name: "AccountServerId", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
+			{Name: "MxToken", Type: "string", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	})
+	// Register an enum (should NOT become pointer)
+	registry.Register(&types.ClassInfo{
+		Name:      "Protocol",
+		Namespace: "MX.NetworkProtocol",
+		IsEnum:    true,
+	})
+	// Register an interface (should NOT become pointer)
+	registry.Register(&types.ClassInfo{
+		Name:        "IPacket",
+		Namespace:   "MX.NetworkProtocol",
+		IsInterface: true,
+	})
+
+	mapper := types.NewMapper(registry, make(map[string]string), make(map[string]string))
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "BasePacket",
+		Namespace: "MX.NetworkProtocol",
+		Properties: []types.PropertyInfo{
+			// Class type field — should become *SessionKey with omit tags
+			{Name: "SessionKey", Type: "SessionKey", Modifiers: []string{"public"}, HasGetter: true},
+			// Value type — should stay non-pointer
+			{Name: "AccountId", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
+			// String — should stay non-pointer, no omit tags
+			{Name: "Name", Type: "string", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	}
+
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	// Class-typed field should be a pointer with omit tags
+	if !strings.Contains(result.Code, "SessionKey *SessionKey `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected class-typed field to be pointer with omit tags\nGot:\n%s", result.Code)
+	}
+
+	// Value type should have omit tags but no pointer
+	if !strings.Contains(result.Code, "AccountId int64 `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected value type field to have omit tags\nGot:\n%s", result.Code)
+	}
+
+	// String should have no omit tags and no pointer
+	if !strings.Contains(result.Code, "Name string\n") {
+		t.Errorf("expected string field to have no pointer or omit tags\nGot:\n%s", result.Code)
 	}
 }
 

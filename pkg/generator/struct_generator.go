@@ -115,6 +115,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			goType = "string"
 		}
 
+		// In C# all class-type fields are inherently nullable (reference types).
+		// Represent them as pointers in Go so nil can express null.
+		if isCSReferenceClassType(field.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
+			goType = "*" + goType
+		}
+
 		isJsonPropertyPrivate := !isPublicMember(field.Modifiers) && hasTag(field.Tags, "JsonProperty")
 		fieldName := toExportedName(field.Name)
 		jsonName := ""
@@ -123,7 +129,7 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			// Keep PascalCase field name but force json name to lowerCamel.
 			jsonName = toLowerCamelName(field.Name)
 		}
-		applyOmit := shouldApplyOmitTags(field.Type, g.mapper.Registry(), class.Namespace)
+		applyOmit := shouldApplyOmitTags(field.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
 		jsonTag := g.buildJSONTag(jsonName, applyOmit)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
@@ -158,6 +164,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			goType = "string"
 		}
 
+		// In C# all class-type properties are inherently nullable (reference types).
+		// Represent them as pointers in Go so nil can express null.
+		if isCSReferenceClassType(prop.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
+			goType = "*" + goType
+		}
+
 		isJsonPropertyPrivate := !isPublicMember(prop.Modifiers) && hasTag(prop.Tags, "JsonProperty")
 		propName := toExportedName(prop.Name)
 		jsonName := ""
@@ -165,7 +177,7 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			// Same as fields: exported in Go, explicit lowerCamel json name.
 			jsonName = toLowerCamelName(prop.Name)
 		}
-		applyOmit := shouldApplyOmitTags(prop.Type, g.mapper.Registry(), class.Namespace)
+		applyOmit := shouldApplyOmitTags(prop.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
 		jsonTag := g.buildJSONTag(jsonName, applyOmit)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", propName, goType, jsonTag))
 		return nil

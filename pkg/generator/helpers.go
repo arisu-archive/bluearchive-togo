@@ -220,12 +220,38 @@ func isCSValueType(csType string, registry *types.Registry, namespace string) bo
 	return false
 }
 
+// isCSReferenceClassType checks if a C# type name resolves to a class (not enum,
+// not interface, not abstract) in the registry. In C#, all class-type fields are
+// inherently nullable (reference types), so they should be represented as pointers in Go.
+func isCSReferenceClassType(csType string, registry *types.Registry, namespace string, namespaceMappings map[string]string) bool {
+	if registry == nil {
+		return false
+	}
+	// Already-nullable types are handled by the mapper's nullable logic.
+	if isCSNullableType(csType) {
+		return false
+	}
+	// Primitive / value types are not reference classes.
+	if csValueTypes[csType] {
+		return false
+	}
+	// Generics (List<T>, Dictionary<K,V>, …) and arrays are mapped separately.
+	if strings.Contains(csType, "<") || strings.HasSuffix(csType, "[]") {
+		return false
+	}
+	class, err := registry.LookupByNameWithMappings(csType, namespace, namespaceMappings)
+	if err != nil {
+		return false
+	}
+	return !class.IsEnum && !class.IsInterface && !class.IsAbstract
+}
+
 // shouldApplyOmitTags decides whether omitempty/omitzero tags should be applied.
-// Returns true for nullable types and value types. Returns false for non-nullable
-// reference types (List, Dictionary, string, arrays, custom classes) because omitting
-// them causes null on the C# side, leading to NullReferenceException.
-func shouldApplyOmitTags(csType string, registry *types.Registry, namespace string) bool {
-	return isCSNullableType(csType) || isCSValueType(csType, registry, namespace)
+// Returns true for nullable types, value types, and reference class types.
+// Returns false for non-nullable collection/string/array reference types because
+// omitting them causes null on the C# side, leading to NullReferenceException.
+func shouldApplyOmitTags(csType string, registry *types.Registry, namespace string, namespaceMappings map[string]string) bool {
+	return isCSNullableType(csType) || isCSValueType(csType, registry, namespace) || isCSReferenceClassType(csType, registry, namespace, namespaceMappings)
 }
 
 // sanitizePackageName ensures package name is valid
