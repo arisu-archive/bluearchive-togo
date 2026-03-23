@@ -243,7 +243,7 @@ func isCSReferenceClassType(csType string, registry *types.Registry, namespace s
 	if err != nil {
 		return false
 	}
-	return !class.IsEnum && !class.IsInterface && !class.IsAbstract
+	return !class.IsEnum && !class.IsInterface && !class.IsAbstract && !class.IsCollectionSubclass()
 }
 
 // shouldApplyOmitTags decides whether omitempty/omitzero tags should be applied.

@@ -73,7 +73,9 @@ func (g *KeyedCollectionGenerator) Generate(class *types.ClassInfo) (*GeneratedC
 	if hasMembers {
 		// Generate Item struct
 		builder.WriteString(fmt.Sprintf("type %s struct {\n", itemStructName))
-		builder.WriteString(fmt.Sprintf("\t%s\n", valueType))
+		// Strip pointer prefix for embedding — Go struct embedding uses value types.
+		embeddedType := strings.TrimPrefix(valueType, "*")
+		builder.WriteString(fmt.Sprintf("\t%s\n", embeddedType))
 
 		// Add properties as fields
 		err := iteratePublicProperties(class, func(prop types.PropertyInfo) error {
@@ -115,8 +117,12 @@ func (g *KeyedCollectionGenerator) Generate(class *types.ClassInfo) (*GeneratedC
 
 		builder.WriteString("}\n\n")
 
-		// Generate the collection type as map[TKey]Item
-		collectionMapType := strings.Replace(mapType, valueType, itemStructName, 1)
+		// Preserve element nullability on the synthesized item slice.
+		itemType := itemStructName
+		if strings.HasPrefix(valueType, "*") {
+			itemType = "*" + itemStructName
+		}
+		collectionMapType := strings.Replace(mapType, valueType, itemType, 1)
 		builder.WriteString(fmt.Sprintf("type %s %s\n", class.Name, collectionMapType))
 	} else {
 		// No properties - just make it a type alias to the map

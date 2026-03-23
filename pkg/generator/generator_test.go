@@ -908,3 +908,165 @@ namespace MX.NetworkProtocol {
 		t.Error("expected ConcreteResponse to NOT be marked as abstract")
 	}
 }
+
+func TestCollectionSubclass_NoPointerNoOmitTags(t *testing.T) {
+	registry := types.NewRegistry()
+
+	// Register RaidDamage as a concrete class (all value-type fields)
+	registry.Register(&types.ClassInfo{
+		Name:      "RaidDamage",
+		Namespace: "MX.Logic.Data",
+		Fields: []types.FieldInfo{
+			{Name: "Index", Type: "int", Modifiers: []string{"public"}},
+			{Name: "GivenDamage", Type: "long", Modifiers: []string{"public"}},
+			{Name: "GivenGroggyPoint", Type: "long", Modifiers: []string{"public"}},
+		},
+	})
+
+	// Register RaidDamageCollection as a KeyedCollection subclass.
+	// Parser already strips [JsonIgnore] properties, so no public members remain.
+	registry.Register(&types.ClassInfo{
+		Name:      "RaidDamageCollection",
+		Namespace: "MX.Logic.Data",
+		BaseTypes: []string{"KeyedCollection<int, RaidDamage>"},
+	})
+
+	// Register RaidMemberDescription with a mix of value types, string, and a collection subclass field
+	registry.Register(&types.ClassInfo{
+		Name:      "RaidMemberDescription",
+		Namespace: "MX.Logic.Data",
+		Properties: []types.PropertyInfo{
+			{Name: "AccountId", Type: "long", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+			{Name: "AccountName", Type: "string", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+			{Name: "CharacterId", Type: "long", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+			{Name: "DamageCollection", Type: "RaidDamageCollection", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+		},
+	})
+
+	mapper := types.NewMapper(registry, make(map[string]string), make(map[string]string))
+
+	// --- Test 1: KeyedCollectionGenerator produces a simple slice alias ---
+	keyedGen := NewKeyedCollectionGenerator(mapper)
+
+	raidDamageCollectionClass, _ := registry.LookupByName("RaidDamageCollection", "MX.Logic.Data")
+	if !keyedGen.CanHandle(raidDamageCollectionClass) {
+		t.Fatal("KeyedCollectionGenerator should handle RaidDamageCollection")
+	}
+
+	collResult, err := keyedGen.Generate(raidDamageCollectionClass)
+	if err != nil {
+		t.Fatalf("KeyedCollectionGenerator.Generate() error = %v", err)
+	}
+
+	// Should be a simple slice alias with pointer elements (RaidDamage is a concrete class)
+	if !strings.Contains(collResult.Code, "type RaidDamageCollection []*RaidDamage") {
+		t.Errorf("expected simple slice alias 'type RaidDamageCollection []*RaidDamage'\nGot:\n%s", collResult.Code)
+	}
+	// Should NOT have an Item struct (no public members after [JsonIgnore] filtering)
+	if strings.Contains(collResult.Code, "Item") {
+		t.Errorf("expected no Item struct for RaidDamageCollection\nGot:\n%s", collResult.Code)
+	}
+
+	// --- Test 2: StructGenerator for RaidMemberDescription ---
+	structGen := NewStructGenerator(mapper, true, true)
+
+	raidMemberClass, _ := registry.LookupByName("RaidMemberDescription", "MX.Logic.Data")
+	structResult, err := structGen.Generate(raidMemberClass)
+	if err != nil {
+		t.Fatalf("StructGenerator.Generate() error = %v", err)
+	}
+
+	// Value types should have omit tags
+	if !strings.Contains(structResult.Code, "AccountId int64 `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected AccountId to have omit tags\nGot:\n%s", structResult.Code)
+	}
+	if !strings.Contains(structResult.Code, "CharacterId int64 `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected CharacterId to have omit tags\nGot:\n%s", structResult.Code)
+	}
+
+	// String should have no tags
+	if !strings.Contains(structResult.Code, "AccountName string\n") {
+		t.Errorf("expected AccountName to have no tags\nGot:\n%s", structResult.Code)
+	}
+
+	// Collection subclass field: NO pointer prefix, NO omit tags
+	if !strings.Contains(structResult.Code, "DamageCollection RaidDamageCollection\n") {
+		t.Errorf("expected DamageCollection to have no pointer and no omit tags\nGot:\n%s", structResult.Code)
+	}
+	// Verify it's NOT a pointer
+	if strings.Contains(structResult.Code, "*RaidDamageCollection") {
+		t.Errorf("expected DamageCollection to NOT be a pointer type\nGot:\n%s", structResult.Code)
+	}
+
+	// --- Test 3: KeyedCollection with public members generates Item struct ---
+	// RaidMemberCollection : KeyedCollection<long, RaidMemberDescription>
+	// It HAS public properties (TotalDamage, RaidDamages) that are NOT [JsonIgnore],
+	// so the generator should produce an Item struct embedding RaidMemberDescription (value, not pointer).
+	registry.Register(&types.ClassInfo{
+		Name:      "RaidMemberCollection",
+		Namespace: "MX.Logic.Data",
+		BaseTypes: []string{"KeyedCollection<long, RaidMemberDescription>"},
+		Properties: []types.PropertyInfo{
+			{Name: "TotalDamage", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
+			{Name: "RaidDamages", Type: "IEnumerable<RaidDamage>", Modifiers: []string{"public"}, HasGetter: true},
+		},
+	})
+
+	raidMemberCollectionClass, _ := registry.LookupByName("RaidMemberCollection", "MX.Logic.Data")
+	if !keyedGen.CanHandle(raidMemberCollectionClass) {
+		t.Fatal("KeyedCollectionGenerator should handle RaidMemberCollection")
+	}
+
+	memberCollResult, err := keyedGen.Generate(raidMemberCollectionClass)
+	if err != nil {
+		t.Fatalf("KeyedCollectionGenerator.Generate(RaidMemberCollection) error = %v", err)
+	}
+
+	// Item struct should embed RaidMemberDescription as value (Go embedding uses value types)
+	if !strings.Contains(memberCollResult.Code, "type RaidMemberCollectionItem struct {") {
+		t.Errorf("expected Item struct for RaidMemberCollection\nGot:\n%s", memberCollResult.Code)
+	}
+	if !strings.Contains(memberCollResult.Code, "\tRaidMemberDescription\n") {
+		t.Errorf("expected embedded RaidMemberDescription (value, not pointer) in Item struct\nGot:\n%s", memberCollResult.Code)
+	}
+
+	// Properties should be present
+	if !strings.Contains(memberCollResult.Code, "TotalDamage int64") {
+		t.Errorf("expected TotalDamage int64 in Item struct\nGot:\n%s", memberCollResult.Code)
+	}
+	if !strings.Contains(memberCollResult.Code, "RaidDamages []*RaidDamage") {
+		t.Errorf("expected RaidDamages []*RaidDamage in Item struct\nGot:\n%s", memberCollResult.Code)
+	}
+
+	// Collection type should preserve nullable class elements as pointers to Item.
+	if !strings.Contains(memberCollResult.Code, "type RaidMemberCollection []*RaidMemberCollectionItem") {
+		t.Errorf("expected 'type RaidMemberCollection []*RaidMemberCollectionItem'\nGot:\n%s", memberCollResult.Code)
+	}
+
+	// --- Test 4: Collection subclass WITH members used as a field type ---
+	// RaidMemberCollection used as a field should get NO pointer, NO omit tags.
+	registry.Register(&types.ClassInfo{
+		Name:      "RaidBossGroup",
+		Namespace: "MX.Logic.Data",
+		Properties: []types.PropertyInfo{
+			{Name: "GroupId", Type: "long", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+			{Name: "Members", Type: "RaidMemberCollection", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+		},
+	})
+
+	raidBossGroupClass, _ := registry.LookupByName("RaidBossGroup", "MX.Logic.Data")
+	bossGroupResult, err := structGen.Generate(raidBossGroupClass)
+	if err != nil {
+		t.Fatalf("StructGenerator.Generate(RaidBossGroup) error = %v", err)
+	}
+
+	if !strings.Contains(bossGroupResult.Code, "GroupId int64 `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected GroupId to have omit tags\nGot:\n%s", bossGroupResult.Code)
+	}
+	if !strings.Contains(bossGroupResult.Code, "Members RaidMemberCollection\n") {
+		t.Errorf("expected Members RaidMemberCollection with no pointer and no omit tags\nGot:\n%s", bossGroupResult.Code)
+	}
+	if strings.Contains(bossGroupResult.Code, "*RaidMemberCollection") {
+		t.Errorf("expected Members to NOT be a pointer type\nGot:\n%s", bossGroupResult.Code)
+	}
+}

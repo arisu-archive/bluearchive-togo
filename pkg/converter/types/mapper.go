@@ -305,8 +305,10 @@ func (m *Mapper) mapTupleType(genericName string, args []string, currentNamespac
 // isReferenceClass returns true if the class is a concrete reference type in C#.
 // In C#, all class instances are inherently nullable (reference types), so they
 // are represented as pointers in Go to allow nil to express null.
+// Collection subclasses are excluded: they serialize as JSON arrays and map to Go
+// slices, which are already reference types (nil = null).
 func isReferenceClass(class *ClassInfo) bool {
-	return !class.IsEnum && !class.IsInterface && !class.IsAbstract
+	return !class.IsEnum && !class.IsInterface && !class.IsAbstract && !class.IsCollectionSubclass()
 }
 
 // mapCustomType handles user-defined types (classes, interfaces, structs, enums)

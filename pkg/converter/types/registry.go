@@ -58,6 +58,30 @@ type ParameterInfo struct {
 	Type string
 }
 
+// collectionBasePrefixes lists the generic collection base type prefixes.
+// A class that extends any of these is a collection subclass, not a regular reference class.
+var collectionBasePrefixes = []string{
+	"KeyedCollection<",
+	"Collection<",
+	"ObservableCollection<",
+	"ReadOnlyCollection<",
+	"ReadOnlyObservableCollection<",
+}
+
+// IsCollectionSubclass returns true if the class extends a known collection base type.
+// Collection subclasses serialize as JSON arrays, so they should not be treated as
+// regular reference classes (no pointer prefix, no omit tags on fields of this type).
+func (c *ClassInfo) IsCollectionSubclass() bool {
+	for _, baseType := range c.BaseTypes {
+		for _, prefix := range collectionBasePrefixes {
+			if strings.HasPrefix(baseType, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // NewRegistry creates a new type registry
 func NewRegistry() *Registry {
 	return &Registry{
