@@ -78,6 +78,10 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			}
 		}
 
+		// Strip pointer prefix — the mapper adds * for concrete classes,
+		// but Go struct embedding should use value types, not pointers.
+		goType = strings.TrimPrefix(goType, "*")
+
 		// Skip map/slice base types - Go doesn't support embedding them
 		if shouldSkipBaseType(goType) {
 			continue
@@ -113,12 +117,6 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		// format is a string, so override the Go type to string.
 		if hasTag(field.Tags, "StringEnumConverter") {
 			goType = "string"
-		}
-
-		// In C# all class-type fields are inherently nullable (reference types).
-		// Represent them as pointers in Go so nil can express null.
-		if isCSReferenceClassType(field.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
-			goType = "*" + goType
 		}
 
 		isJsonPropertyPrivate := !isPublicMember(field.Modifiers) && hasTag(field.Tags, "JsonProperty")
@@ -162,12 +160,6 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		// wire format is a string, so override the Go type to string.
 		if hasTag(prop.Tags, "StringEnumConverter") {
 			goType = "string"
-		}
-
-		// In C# all class-type properties are inherently nullable (reference types).
-		// Represent them as pointers in Go so nil can express null.
-		if isCSReferenceClassType(prop.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
-			goType = "*" + goType
 		}
 
 		isJsonPropertyPrivate := !isPublicMember(prop.Modifiers) && hasTag(prop.Tags, "JsonProperty")

@@ -808,6 +808,14 @@ func TestStructGenerator_ReferenceClassFieldsAsPointers(t *testing.T) {
 			{Name: "AccountId", Type: "long", Modifiers: []string{"public"}, HasGetter: true},
 			// String — should stay non-pointer, no omit tags
 			{Name: "Name", Type: "string", Modifiers: []string{"public"}, HasGetter: true},
+			// List of class — elements should be pointers: []*SessionKey
+			{Name: "Keys", Type: "List<SessionKey>", Modifiers: []string{"public"}, HasGetter: true},
+			// Dictionary with class value — value should be pointer
+			{Name: "KeyMap", Type: "Dictionary<string, SessionKey>", Modifiers: []string{"public"}, HasGetter: true},
+			// Nullable class — should be *SessionKey (not **SessionKey)
+			{Name: "OptionalKey", Type: "SessionKey?", Modifiers: []string{"public"}, HasGetter: true},
+			// Array of class — elements should be pointers: []*SessionKey
+			{Name: "KeyArray", Type: "SessionKey[]", Modifiers: []string{"public"}, HasGetter: true},
 		},
 	}
 
@@ -829,6 +837,26 @@ func TestStructGenerator_ReferenceClassFieldsAsPointers(t *testing.T) {
 	// String should have no omit tags and no pointer
 	if !strings.Contains(result.Code, "Name string\n") {
 		t.Errorf("expected string field to have no pointer or omit tags\nGot:\n%s", result.Code)
+	}
+
+	// List<SessionKey> should have pointer elements: []*SessionKey
+	if !strings.Contains(result.Code, "Keys []*SessionKey\n") {
+		t.Errorf("expected List<class> to have pointer elements\nGot:\n%s", result.Code)
+	}
+
+	// Dictionary<string, SessionKey> — value should be pointer
+	if !strings.Contains(result.Code, "KeyMap *mapx.OrderedMap[string, *SessionKey]") {
+		t.Errorf("expected Dictionary<string, class> to have pointer value type\nGot:\n%s", result.Code)
+	}
+
+	// SessionKey? should be *SessionKey (not **SessionKey)
+	if !strings.Contains(result.Code, "OptionalKey *SessionKey `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected nullable class to be single pointer\nGot:\n%s", result.Code)
+	}
+
+	// SessionKey[] should have pointer elements
+	if !strings.Contains(result.Code, "KeyArray []*SessionKey\n") {
+		t.Errorf("expected class array to have pointer elements\nGot:\n%s", result.Code)
 	}
 }
 

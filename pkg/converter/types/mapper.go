@@ -60,6 +60,10 @@ func (m *Mapper) MapTypeWithContext(csType string, currentNamespace string, curr
 		if err != nil {
 			return "", nil, err
 		}
+		// Class types already map to *T; don't double-pointer.
+		if strings.HasPrefix(elemGoType, "*") {
+			return elemGoType, elemImports, nil
+		}
 		return "*" + elemGoType, elemImports, nil
 	}
 
@@ -260,6 +264,10 @@ func (m *Mapper) mapNullableType(args []string, currentNamespace string, current
 		return "", nil, err
 	}
 
+	// Class types already map to *T; don't double-pointer.
+	if strings.HasPrefix(elemType, "*") {
+		return elemType, elemImports, nil
+	}
 	return "*" + elemType, elemImports, nil
 }
 
@@ -294,6 +302,13 @@ func (m *Mapper) mapTupleType(genericName string, args []string, currentNamespac
 	return fmt.Sprintf("struct { %s }", strings.Join(fields, "; ")), allImports, nil
 }
 
+// isReferenceClass returns true if the class is a concrete reference type in C#.
+// In C#, all class instances are inherently nullable (reference types), so they
+// are represented as pointers in Go to allow nil to express null.
+func isReferenceClass(class *ClassInfo) bool {
+	return !class.IsEnum && !class.IsInterface && !class.IsAbstract
+}
+
 // mapCustomType handles user-defined types (classes, interfaces, structs, enums)
 func (m *Mapper) mapCustomType(typeName string, currentNamespace string, currentClass string) (string, []string, error) {
 	// Check if it's a generic type parameter (single uppercase letter like T, K, V, TKey, TValue)
@@ -306,13 +321,19 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 		// Try direct lookup first
 		if class, exists := m.registry.Lookup(typeName); exists {
 			// Found with exact key
+			goName := class.Name
+			var imports []string
 			if class.Namespace != "" {
 				if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
 					packageName := m.extractPackageName(importPath)
-					return packageName + "." + class.Name, []string{importPath}, nil
+					goName = packageName + "." + class.Name
+					imports = []string{importPath}
 				}
 			}
-			return class.Name, nil, nil
+			if isReferenceClass(class) {
+				goName = "*" + goName
+			}
+			return goName, imports, nil
 		}
 	}
 
@@ -322,13 +343,19 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 		nestedTypeName := currentClass + "_" + typeName
 		if class, err := m.registry.LookupByNameWithMappings(nestedTypeName, currentNamespace, m.namespaceMappings); err == nil {
 			// Found as nested type!
+			goName := class.Name
+			var imports []string
 			if class.Namespace != "" {
 				if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
 					packageName := m.getPackageNameOrAlias(importPath)
-					return packageName + "." + class.Name, []string{importPath}, nil
+					goName = packageName + "." + class.Name
+					imports = []string{importPath}
 				}
 			}
-			return class.Name, nil, nil
+			if isReferenceClass(class) {
+				goName = "*" + goName
+			}
+			return goName, imports, nil
 		}
 	}
 
@@ -345,17 +372,19 @@ func (m *Mapper) mapCustomType(typeName string, currentNamespace string, current
 	}
 
 	// Check if type's namespace has a mapping
+	goName := class.Name
+	var goImports []string
 	if class.Namespace != "" {
 		if importPath, hasMapping := m.namespaceMappings[class.Namespace]; hasMapping {
-			// Type is in a mapped package - add qualifier
 			packageName := m.getPackageNameOrAlias(importPath)
-			qualifiedType := packageName + "." + class.Name
-			return qualifiedType, []string{importPath}, nil
+			goName = packageName + "." + class.Name
+			goImports = []string{importPath}
 		}
 	}
-
-	// Type is in the same package (no mapping) - no qualifier needed
-	return class.Name, nil, nil
+	if isReferenceClass(class) {
+		goName = "*" + goName
+	}
+	return goName, goImports, nil
 }
 
 // getPackageNameOrAlias returns the alias if defined, otherwise extracts package name from import path
