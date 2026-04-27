@@ -59,7 +59,7 @@ jobs:
           go build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "dist/$BINARY_NAME" ./cmd/ba-togo
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
