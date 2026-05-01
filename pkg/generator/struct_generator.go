@@ -49,6 +49,7 @@ func (g *StructGenerator) CanHandle(class *types.ClassInfo) bool {
 func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, error) {
 	var builder strings.Builder
 	allImports := make(map[string]bool)
+	var defaults []defaultedField
 
 	// If this type has no serializable members, do not generate a type.
 	// Returning an empty code block is intentional: empty types shouldn't
@@ -93,94 +94,89 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		builder.WriteString(fmt.Sprintf("\t%s\n", goType))
 	}
 
-	// Add fields
-	err := iteratePublicFields(class, func(field types.FieldInfo) error {
-		goType, fieldImports, err := g.mapper.MapTypeWithContext(field.Type, class.Namespace, class.Name)
+	emit := func(memberName, csType string, tags, modifiers []string, defaultValue *string) error {
+		goType, memberImports, err := g.mapper.MapTypeWithContext(csType, class.Namespace, class.Name)
 		if err != nil {
-			// Skip fields that reference empty interfaces (they have no serializable data).
 			if errors.Is(err, types.ErrEmptyInterface) {
 				return nil
 			}
-			return fmt.Errorf("in class '%s' (namespace: %s), field '%s' has type '%s': %w",
-				class.Name, class.Namespace, field.Name, field.Type, err)
+			return fmt.Errorf("in class '%s' (namespace: %s), member '%s' has type '%s': %w",
+				class.Name, class.Namespace, memberName, csType, err)
 		}
-
-		// Skip fields typed as abstract classes (no polymorphic deserialization in Go).
-		if isAbstractType(field.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
+		if isAbstractType(csType, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
 			return nil
 		}
-		for _, imp := range fieldImports {
+		for _, imp := range memberImports {
 			allImports[imp] = true
 		}
 
-		// If the field has [JsonConverter(typeof(StringEnumConverter))], the wire
-		// format is a string, so override the Go type to string.
-		if hasTag(field.Tags, "StringEnumConverter") {
+		// [JsonConverter(typeof(StringEnumConverter))] field-level override:
+		// wire format is the enum member's string name, so the Go field becomes string.
+		if hasTag(tags, "StringEnumConverter") {
 			goType = "string"
 		}
 
-		isJsonPropertyPrivate := !isPublicMember(field.Modifiers) && hasTag(field.Tags, "JsonProperty")
-		fieldName := toExportedName(field.Name)
+		fieldName := toExportedName(memberName)
 		jsonName := ""
-		if isJsonPropertyPrivate {
-			// Non-public but explicitly serialized: must still be exported in Go for encoding/json.
-			// Keep PascalCase field name but force json name to lowerCamel.
-			jsonName = toLowerCamelName(field.Name)
+		if !isPublicMember(modifiers) && hasTag(tags, "JsonProperty") {
+			jsonName = toLowerCamelName(memberName)
 		}
-		applyOmit := shouldApplyOmitTags(field.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
+
+		applyOmit := shouldApplyOmitTags(csType, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
+
+		// DefaultValue path: per-field wrapper type with IsZero, force ,omitzero tag.
+		// The wrapper carries the comparison; the existing omit-flag logic doesn't apply.
+		if defaultValue != nil {
+			lit, litImports, err := convertCSDefaultLiteralToGo(*defaultValue, csType, g.mapper, class.Namespace)
+			if err != nil {
+				return fmt.Errorf("in class '%s', member '%s': %w", class.Name, memberName, err)
+			}
+			for _, imp := range litImports {
+				allImports[imp] = true
+			}
+			d := defaultedField{
+				StructName: class.Name,
+				FieldName:  fieldName,
+				GoType:     goType,
+				GoLiteral:  lit,
+			}
+			defaults = append(defaults, d)
+			wrapper := wrapperTypeName(class.Name, fieldName)
+			tag := defaultValueJSONTag(jsonName)
+			builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, wrapper, tag))
+			return nil
+		}
+
 		jsonTag := g.buildJSONTag(jsonName, applyOmit)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 
-	// Add properties as fields
-	err = iteratePublicProperties(class, func(prop types.PropertyInfo) error {
-		goType, propImports, err := g.mapper.MapTypeWithContext(prop.Type, class.Namespace, class.Name)
-		if err != nil {
-			// Skip properties that reference empty interfaces.
-			if errors.Is(err, types.ErrEmptyInterface) {
-				return nil
-			}
-			return fmt.Errorf("in class '%s' (namespace: %s), property '%s' has type '%s': %w",
-				class.Name, class.Namespace, prop.Name, prop.Type, err)
-		}
-
-		// Skip properties typed as abstract classes (no polymorphic deserialization in Go).
-		if isAbstractType(prop.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
-			return nil
-		}
-		for _, imp := range propImports {
-			allImports[imp] = true
-		}
-
-		// If the property has [JsonConverter(typeof(StringEnumConverter))], the
-		// wire format is a string, so override the Go type to string.
-		if hasTag(prop.Tags, "StringEnumConverter") {
-			goType = "string"
-		}
-
-		isJsonPropertyPrivate := !isPublicMember(prop.Modifiers) && hasTag(prop.Tags, "JsonProperty")
-		propName := toExportedName(prop.Name)
-		jsonName := ""
-		if isJsonPropertyPrivate {
-			// Same as fields: exported in Go, explicit lowerCamel json name.
-			jsonName = toLowerCamelName(prop.Name)
-		}
-		applyOmit := shouldApplyOmitTags(prop.Type, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
-		jsonTag := g.buildJSONTag(jsonName, applyOmit)
-		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", propName, goType, jsonTag))
-		return nil
-	})
-	if err != nil {
+	if err := iteratePublicFields(class, func(field types.FieldInfo) error {
+		return emit(field.Name, field.Type, field.Tags, field.Modifiers, field.DefaultValue)
+	}); err != nil {
+		return nil, err
+	}
+	if err := iteratePublicProperties(class, func(prop types.PropertyInfo) error {
+		return emit(prop.Name, prop.Type, prop.Tags, prop.Modifiers, prop.DefaultValue)
+	}); err != nil {
 		return nil, err
 	}
 
 	builder.WriteString("}\n")
 
-	// Convert imports map to slice
+	// Wrapper types + UnmarshalJSON for any DefaultValue-bearing fields.
+	for _, d := range defaults {
+		builder.WriteString("\n")
+		builder.WriteString(emitDefaultWrapper(d))
+	}
+	if len(defaults) > 0 {
+		builder.WriteString("\n")
+		builder.WriteString(emitUnmarshalJSON(class.Name, defaults))
+		allImports["encoding/json"] = true
+		allImports["fmt"] = true
+	}
+
 	importsList := make([]string, 0, len(allImports))
 	for imp := range allImports {
 		importsList = append(importsList, imp)
@@ -190,6 +186,18 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		Code:    builder.String(),
 		Imports: importsList,
 	}, nil
+}
+
+// defaultValueJSONTag emits the json tag for a DefaultValue-bearing field.
+// Always carries `,omitzero` so the wrapper type's IsZero method is consulted;
+// any existing omitempty/omitzero flag from `shouldApplyOmitTags` is replaced
+// because Go-zero-based omission would invert C# DefaultValueHandling.Ignore
+// for any non-zero declared default.
+func defaultValueJSONTag(jsonName string) string {
+	if jsonName == "" {
+		return " `json:\",omitzero\"`"
+	}
+	return fmt.Sprintf(" `json:\"%s,omitzero\"`", jsonName)
 }
 
 // buildJSONTag generates a JSON struct tag. If jsonName is empty, it will emit

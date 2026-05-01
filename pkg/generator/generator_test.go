@@ -1124,3 +1124,201 @@ namespace Test {
 		t.Errorf("Tag.DefaultValue: want %q, got %v", `"none"`, tag)
 	}
 }
+
+func defaultPtr(s string) *string { return &s }
+
+func TestDefaultValue_NumericField(t *testing.T) {
+	mapper := types.NewMapper(types.NewRegistry(), nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "Slot",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "Index", Type: "int", Modifiers: []string{"public"}, DefaultValue: defaultPtr("-1")},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		"Index Slot_IndexDefault `json:\",omitzero\"`",
+		"type Slot_IndexDefault int32",
+		"func (s Slot_IndexDefault) IsZero() bool {\n\treturn s == Slot_IndexDefault(-1)\n}",
+		"func (x *Slot) UnmarshalJSON(data []byte) error",
+		"v := aliasSlot{",
+		"Index: Slot_IndexDefault(-1),",
+		"*x = Slot(v)",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+	hasJSONImport := false
+	for _, imp := range result.Imports {
+		if imp == "encoding/json" {
+			hasJSONImport = true
+		}
+	}
+	if !hasJSONImport {
+		t.Errorf("expected encoding/json import; got %v", result.Imports)
+	}
+}
+
+func TestDefaultValue_StringField(t *testing.T) {
+	mapper := types.NewMapper(types.NewRegistry(), nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "Tag",
+		Namespace: "Test",
+		Properties: []types.PropertyInfo{
+			{Name: "Label", Type: "string", Modifiers: []string{"public"}, HasGetter: true, DefaultValue: defaultPtr(`"none"`)},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		`Label Tag_LabelDefault ` + "`json:\",omitzero\"`",
+		"type Tag_LabelDefault string",
+		"func (s Tag_LabelDefault) IsZero() bool {\n\treturn s == Tag_LabelDefault(\"none\")\n}",
+		`Label: Tag_LabelDefault("none"),`,
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
+func TestDefaultValue_EnumMember(t *testing.T) {
+	registry := types.NewRegistry()
+	registry.Register(&types.ClassInfo{
+		Name: "MyEnum", Namespace: "Test", IsEnum: true,
+		EnumValues: []types.EnumValue{{Name: "None", Value: "0"}, {Name: "Other", Value: "1"}},
+	})
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "Wrap",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "E", Type: "MyEnum", Modifiers: []string{"public"}, DefaultValue: defaultPtr("MyEnum.Other")},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		"E Wrap_EDefault `json:\",omitzero\"`",
+		"type Wrap_EDefault MyEnum",
+		"func (s Wrap_EDefault) IsZero() bool {\n\treturn s == Wrap_EDefault(MyEnum_Other)\n}",
+		"E: Wrap_EDefault(MyEnum_Other),",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
+func TestDefaultValue_EnumMember_CrossPackage(t *testing.T) {
+	registry := types.NewRegistry()
+	// Enum lives in an external namespace mapped to a package.
+	registry.Register(&types.ClassInfo{
+		Name: "EchelonExtensionType", Namespace: "FlatData", IsEnum: true,
+		EnumValues: []types.EnumValue{{Name: "None"}, {Name: "Base"}},
+	})
+	mappings := map[string]string{
+		"FlatData": "github.com/arisu-archive/plana-flatbuffers/go/flatdata",
+	}
+	mapper := types.NewMapper(registry, mappings, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "EchelonPresetGroupDB",
+		Namespace: "FlatData",
+		Fields: []types.FieldInfo{
+			{
+				Name: "ExtensionType", Type: "EchelonExtensionType",
+				Modifiers:    []string{"public"},
+				DefaultValue: defaultPtr("EchelonExtensionType.Base"),
+			},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		"ExtensionType EchelonPresetGroupDB_ExtensionTypeDefault `json:\",omitzero\"`",
+		"type EchelonPresetGroupDB_ExtensionTypeDefault flatdata.EchelonExtensionType",
+		"func (s EchelonPresetGroupDB_ExtensionTypeDefault) IsZero() bool {\n\treturn s == EchelonPresetGroupDB_ExtensionTypeDefault(flatdata.EchelonExtensionTypeBase)\n}",
+		"ExtensionType: EchelonPresetGroupDB_ExtensionTypeDefault(flatdata.EchelonExtensionTypeBase),",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+	hasFlatdata := false
+	hasJSON := false
+	for _, imp := range result.Imports {
+		if imp == "github.com/arisu-archive/plana-flatbuffers/go/flatdata" {
+			hasFlatdata = true
+		}
+		if imp == "encoding/json" {
+			hasJSON = true
+		}
+	}
+	if !hasFlatdata {
+		t.Errorf("expected flatdata import, got %v", result.Imports)
+	}
+	if !hasJSON {
+		t.Errorf("expected encoding/json import, got %v", result.Imports)
+	}
+}
+
+func TestDefaultValue_MixedStruct(t *testing.T) {
+	mapper := types.NewMapper(types.NewRegistry(), nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "Mix",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "Slot", Type: "int", Modifiers: []string{"public"}, DefaultValue: defaultPtr("-1")},
+			{Name: "Name", Type: "string", Modifiers: []string{"public"}}, // ordinary path
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	if !strings.Contains(result.Code, "Slot Mix_SlotDefault `json:\",omitzero\"`") {
+		t.Errorf("expected wrapper for Slot\nGot:\n%s", result.Code)
+	}
+	if !strings.Contains(result.Code, "Name string `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected ordinary string field to keep its tag\nGot:\n%s", result.Code)
+	}
+}
+
+func TestDefaultValue_UnparseableLiteralReturnsError(t *testing.T) {
+	mapper := types.NewMapper(types.NewRegistry(), nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+	class := &types.ClassInfo{
+		Name: "Bad", Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "X", Type: "int", Modifiers: []string{"public"}, DefaultValue: defaultPtr("typeof(int)")},
+		},
+	}
+	if _, err := gen.Generate(class); err == nil {
+		t.Errorf("expected error for unsupported DefaultValue literal")
+	}
+}
