@@ -122,6 +122,19 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			jsonName = toLowerCamelName(memberName)
 		}
 
+		// Synthesize DefaultValue from the 0-th enum member when the wire form
+		// is a string-typed enum and no explicit DefaultValue exists. Covers:
+		//   H1: [StringEnumConverter] field override (goType forced to "string")
+		//   H6: enum declared with [JsonConverter(typeof(StringEnumConverter))]
+		//       at the type level — the registry marks it IsStringEnum.
+		// Without this, Go's "" never matches the enum's 0-th member name and
+		// omitzero never fires for the field's natural default state.
+		if defaultValue == nil {
+			if synth := g.synthesizeStringEnumDefault(csType, tags); synth != nil {
+				defaultValue = synth
+			}
+		}
+
 		applyOmit := shouldApplyOmitTags(csType, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
 
 		// DefaultValue path: per-field wrapper type with IsZero, force ,omitzero tag.
@@ -186,6 +199,25 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		Code:    builder.String(),
 		Imports: importsList,
 	}, nil
+}
+
+// synthesizeStringEnumDefault returns a quoted string literal for the 0-th
+// member of the enum referenced by csType (or by a [StringEnumConverter] tag
+// applied at the field level), or nil if no synthesis applies.
+func (g *StructGenerator) synthesizeStringEnumDefault(csType string, tags []string) *string {
+	reg := g.mapper.Registry()
+	if reg == nil {
+		return nil
+	}
+	class, err := reg.LookupByNameWithMappings(csType, "", g.mapper.NamespaceMappings())
+	if err != nil || class == nil || !class.IsEnum || len(class.EnumValues) == 0 {
+		return nil
+	}
+	if !class.IsStringEnum && !hasTag(tags, "StringEnumConverter") {
+		return nil
+	}
+	lit := fmt.Sprintf("%q", class.EnumValues[0].Name)
+	return &lit
 }
 
 // defaultValueJSONTag emits the json tag for a DefaultValue-bearing field.

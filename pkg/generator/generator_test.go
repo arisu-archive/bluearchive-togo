@@ -1309,6 +1309,74 @@ func TestDefaultValue_MixedStruct(t *testing.T) {
 	}
 }
 
+func TestDefaultValue_StringEnumConverter_FieldOverride(t *testing.T) {
+	registry := types.NewRegistry()
+	registry.Register(&types.ClassInfo{
+		Name: "MyEnum", Namespace: "Test", IsEnum: true,
+		EnumValues: []types.EnumValue{{Name: "None"}, {Name: "Other"}},
+	})
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	// H1: [JsonConverter(typeof(StringEnumConverter))] at the field level →
+	// goType overridden to "string", synthetic default = "None" (0-th member).
+	class := &types.ClassInfo{
+		Name:      "Holder",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "E", Type: "MyEnum", Modifiers: []string{"public"}, Tags: []string{"StringEnumConverter"}},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		"E Holder_EDefault `json:\",omitzero\"`",
+		"type Holder_EDefault string",
+		"func (s Holder_EDefault) IsZero() bool {\n\treturn s == Holder_EDefault(\"None\")\n}",
+		`E: Holder_EDefault("None"),`,
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
+func TestDefaultValue_StringEnumAtTypeLevel(t *testing.T) {
+	registry := types.NewRegistry()
+	// H6: enum is itself a string-enum (IsStringEnum = true).
+	registry.Register(&types.ClassInfo{
+		Name: "Mode", Namespace: "Test", IsEnum: true, IsStringEnum: true,
+		EnumValues: []types.EnumValue{{Name: "Idle"}, {Name: "Active"}},
+	})
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewStructGenerator(mapper, true, true)
+
+	class := &types.ClassInfo{
+		Name:      "Holder",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "M", Type: "Mode", Modifiers: []string{"public"}},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		"M Holder_MDefault `json:\",omitzero\"`",
+		"type Holder_MDefault Mode",
+		"func (s Holder_MDefault) IsZero() bool {\n\treturn s == Holder_MDefault(\"Idle\")\n}",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
 func TestDefaultValue_UnparseableLiteralReturnsError(t *testing.T) {
 	mapper := types.NewMapper(types.NewRegistry(), nil, nil)
 	gen := NewStructGenerator(mapper, true, true)
