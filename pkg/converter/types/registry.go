@@ -26,10 +26,11 @@ type ClassInfo struct {
 }
 
 type FieldInfo struct {
-	Name      string
-	Type      string
-	Tags      []string
-	Modifiers []string
+	Name         string
+	Type         string
+	Tags         []string
+	Modifiers    []string
+	DefaultValue *string // raw C# literal from [DefaultValue(...)]; nil if absent
 }
 
 type EnumValue struct {
@@ -38,12 +39,13 @@ type EnumValue struct {
 }
 
 type PropertyInfo struct {
-	Name      string
-	Type      string
-	Tags      []string
-	Modifiers []string
-	HasGetter bool
-	HasSetter bool
+	Name         string
+	Type         string
+	Tags         []string
+	Modifiers    []string
+	HasGetter    bool
+	HasSetter    bool
+	DefaultValue *string // raw C# literal from [DefaultValue(...)]; nil if absent
 }
 
 type MethodInfo struct {

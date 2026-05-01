@@ -1066,3 +1066,61 @@ func TestCollectionSubclass_NoPointerNoOmitTags(t *testing.T) {
 		t.Errorf("expected Members to NOT be a pointer type\nGot:\n%s", bossGroupResult.Code)
 	}
 }
+
+func TestParser_DefaultValueAttribute(t *testing.T) {
+	cs := `
+namespace Test {
+    public class Item {
+        [System.ComponentModel.DefaultValue(-1)]
+        public int Slot;
+
+        [System.ComponentModel.DefaultValue("none")]
+        public string Tag { get; set; }
+
+        public int NoDefault;
+    }
+}
+`
+	tmpDir := t.TempDir()
+	csPath := filepath.Join(tmpDir, "item.cs")
+	if err := os.WriteFile(csPath, []byte(cs), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	classes, err := parser.NewParser().ParseFile(context.Background(), csPath)
+	if err != nil {
+		t.Fatalf("ParseFile error = %v", err)
+	}
+	var item *types.ClassInfo
+	for _, c := range classes {
+		if c.Name == "Item" {
+			item = c
+		}
+	}
+	if item == nil {
+		t.Fatal("Item class not parsed")
+	}
+	var slot, noDefault *types.FieldInfo
+	for i := range item.Fields {
+		switch item.Fields[i].Name {
+		case "Slot":
+			slot = &item.Fields[i]
+		case "NoDefault":
+			noDefault = &item.Fields[i]
+		}
+	}
+	if slot == nil || slot.DefaultValue == nil || *slot.DefaultValue != "-1" {
+		t.Errorf("Slot.DefaultValue: want %q, got %v", "-1", slot)
+	}
+	if noDefault == nil || noDefault.DefaultValue != nil {
+		t.Errorf("NoDefault should have nil DefaultValue, got %v", noDefault)
+	}
+	var tag *types.PropertyInfo
+	for i := range item.Properties {
+		if item.Properties[i].Name == "Tag" {
+			tag = &item.Properties[i]
+		}
+	}
+	if tag == nil || tag.DefaultValue == nil || *tag.DefaultValue != `"none"` {
+		t.Errorf("Tag.DefaultValue: want %q, got %v", `"none"`, tag)
+	}
+}

@@ -339,11 +339,16 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 			if p.hasAttribute(node, source, "StringEnumConverter") {
 				tags = append(tags, "StringEnumConverter")
 			}
+			var defaultValue *string
+			if raw, ok := p.extractAttributeArg(node, source, "DefaultValue"); ok {
+				defaultValue = &raw
+			}
 			class.Fields = append(class.Fields, types.FieldInfo{
-				Name:      fieldName,
-				Type:      fieldType,
-				Tags:      tags,
-				Modifiers: modifiers,
+				Name:         fieldName,
+				Type:         fieldType,
+				Tags:         tags,
+				Modifiers:    modifiers,
+				DefaultValue: defaultValue,
 			})
 		}
 	}
@@ -435,13 +440,18 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 	if p.hasAttribute(node, source, "StringEnumConverter") {
 		tags = append(tags, "StringEnumConverter")
 	}
+	var defaultValue *string
+	if raw, ok := p.extractAttributeArg(node, source, "DefaultValue"); ok {
+		defaultValue = &raw
+	}
 	class.Properties = append(class.Properties, types.PropertyInfo{
-		Name:      propName,
-		Type:      propType,
-		Tags:      tags,
-		Modifiers: modifiers,
-		HasGetter: hasGetter,
-		HasSetter: hasSetter,
+		Name:         propName,
+		Type:         propType,
+		Tags:         tags,
+		Modifiers:    modifiers,
+		HasGetter:    hasGetter,
+		HasSetter:    hasSetter,
+		DefaultValue: defaultValue,
 	})
 }
 
@@ -560,6 +570,106 @@ func (p *Parser) hasAttribute(node *sitter.Node, source []byte, attrName string)
 	}
 
 	return false
+}
+
+// extractAttributeArg returns the raw text inside the parentheses of the named
+// attribute, e.g. for `[DefaultValue(-1)]` and attrName="DefaultValue" it
+// returns ("-1", true). For `[DefaultValue("foo")]` it returns (`"foo"`, true).
+// Returns ("", false) when the attribute is absent or has no argument list.
+//
+// Searches the same locations as hasAttribute: the node's own attribute_list
+// children plus attribute_lists that appear before the node in its parent.
+func (p *Parser) extractAttributeArg(node *sitter.Node, source []byte, attrName string) (string, bool) {
+	check := func(listNode *sitter.Node) (string, bool) {
+		text := p.getNodeText(listNode, source)
+		return findAttributeArg(text, attrName)
+	}
+
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		if child.Type() == "attribute_list" {
+			if arg, ok := check(child); ok {
+				return arg, true
+			}
+		}
+	}
+
+	parent := node.Parent()
+	if parent == nil {
+		return "", false
+	}
+
+	foundNode := false
+	for i := 0; i < int(parent.ChildCount()); i++ {
+		child := parent.Child(i)
+		if child.Type() == "attribute_list" && !foundNode {
+			if arg, ok := check(child); ok {
+				return arg, true
+			}
+		}
+		if child.Equal(node) {
+			foundNode = true
+		}
+	}
+	return "", false
+}
+
+// findAttributeArg scans an attribute_list text (e.g. `[JsonProperty, DefaultValue(-1)]`)
+// for an attribute named attrName and returns the raw argument text inside its
+// outermost parentheses, balancing nested () "" ” so commas inside literals or
+// nested constructors don't terminate the scan early.
+func findAttributeArg(text, attrName string) (string, bool) {
+	for i := 0; i+len(attrName) <= len(text); i++ {
+		if text[i:i+len(attrName)] != attrName {
+			continue
+		}
+		// Ensure the match is a whole identifier (preceded by non-identifier char,
+		// followed by '(' optionally after whitespace).
+		if i > 0 && isIdentChar(text[i-1]) {
+			continue
+		}
+		j := i + len(attrName)
+		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+			j++
+		}
+		if j >= len(text) || text[j] != '(' {
+			continue
+		}
+		// Walk balanced parens from j.
+		depth := 0
+		start := j + 1
+		inStr := byte(0)
+		for k := j; k < len(text); k++ {
+			c := text[k]
+			if inStr != 0 {
+				if c == '\\' && k+1 < len(text) {
+					k++
+					continue
+				}
+				if c == inStr {
+					inStr = 0
+				}
+				continue
+			}
+			switch c {
+			case '"', '\'':
+				inStr = c
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					return strings.TrimSpace(text[start:k]), true
+				}
+			}
+		}
+		return "", false
+	}
+	return "", false
+}
+
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
 // isValidIdentifier checks if a name is a valid Go identifier
