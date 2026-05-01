@@ -375,27 +375,23 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 			},
 		},
 		{
-			name:      "with omitempty - value type gets tag, reference type does not",
+			// string is now omittable (Go has no nil-string; "" is the closest
+			// approximation to C# null). Aligns with DefaultValueHandling.Ignore.
+			name:      "with omitempty - both string and value types get tag",
 			omitEmpty: true,
 			omitZero:  false,
 			expectStrings: []string{
-				"Name string\n",                   // string is reference type - no omit
-				"Age int32 `json:\",omitempty\"`", // int is value type - gets omit
-			},
-			notExpectStrings: []string{
-				"Name string `json:\",omitempty\"`", // string should NOT get omit
+				"Name string `json:\",omitempty\"`",
+				"Age int32 `json:\",omitempty\"`",
 			},
 		},
 		{
-			name:      "with omitzero - value type gets tag, reference type does not",
+			name:      "with omitzero - both string and value types get tag",
 			omitEmpty: false,
 			omitZero:  true,
 			expectStrings: []string{
-				"Name string\n",                  // string is reference type - no omit
-				"Age int32 `json:\",omitzero\"`", // int is value type - gets omit
-			},
-			notExpectStrings: []string{
 				"Name string `json:\",omitzero\"`",
+				"Age int32 `json:\",omitzero\"`",
 			},
 		},
 		{
@@ -403,11 +399,8 @@ func TestStructGenerator_JSONTags(t *testing.T) {
 			omitEmpty: true,
 			omitZero:  true,
 			expectStrings: []string{
-				"Name string\n", // string is reference type - no omit
-				"Age int32 `json:\",omitempty,omitzero\"`", // int is value type - gets both
-			},
-			notExpectStrings: []string{
-				"Name string `json:",
+				"Name string `json:\",omitempty,omitzero\"`",
+				"Age int32 `json:\",omitempty,omitzero\"`",
 			},
 		},
 	}
@@ -618,13 +611,15 @@ func TestShouldApplyOmitTags(t *testing.T) {
 		// Reference class types - should get omit tags (inherently nullable in C#)
 		{"known class", "SessionKey", "Test", true},
 
-		// Non-nullable reference types (collections, string, arrays) - should NOT get omit tags
-		{"string", "string", "Test", false},
+		// String-like reference types — Go's "" stands in for C# null (closest mapping)
+		{"string", "string", "Test", true},
+		{"object", "object", "Test", true},
+
+		// Non-nullable collections - still NOT omitted (preserve [] / {} on the wire)
 		{"List<int>", "List<int>", "Test", false},
 		{"Dictionary<string,int>", "Dictionary<string, int>", "Test", false},
 		{"array int[]", "int[]", "Test", false},
 		{"unknown class", "SomeClass", "Test", false},
-		{"object", "object", "Test", false},
 	}
 
 	for _, tt := range tests {
@@ -699,10 +694,11 @@ func TestStructGenerator_OmitTagsByType(t *testing.T) {
 		t.Errorf("expected enum type to have omit tags\nGot:\n%s", result.Code)
 	}
 
-	// Non-nullable reference types should NOT have omit tags
-	if !strings.Contains(result.Code, "Name string\n") {
-		t.Errorf("expected non-nullable string to have no omit tags\nGot:\n%s", result.Code)
+	// String now gets omit tags (Go "" ≈ C# null for serialization purposes).
+	if !strings.Contains(result.Code, "Name string `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected string field to have omit tags\nGot:\n%s", result.Code)
 	}
+	// Non-nullable collections still serialize as `[]`/`{}` — no omit tag.
 	if !strings.Contains(result.Code, "Items []int32\n") {
 		t.Errorf("expected non-nullable List<int> to have no omit tags\nGot:\n%s", result.Code)
 	}
@@ -834,9 +830,9 @@ func TestStructGenerator_ReferenceClassFieldsAsPointers(t *testing.T) {
 		t.Errorf("expected value type field to have omit tags\nGot:\n%s", result.Code)
 	}
 
-	// String should have no omit tags and no pointer
-	if !strings.Contains(result.Code, "Name string\n") {
-		t.Errorf("expected string field to have no pointer or omit tags\nGot:\n%s", result.Code)
+	// String now gets omit tags ("" stands in for null) but stays non-pointer.
+	if !strings.Contains(result.Code, "Name string `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected string field to have omit tags but no pointer\nGot:\n%s", result.Code)
 	}
 
 	// List<SessionKey> should have pointer elements: []*SessionKey
@@ -984,9 +980,9 @@ func TestCollectionSubclass_NoPointerNoOmitTags(t *testing.T) {
 		t.Errorf("expected CharacterId to have omit tags\nGot:\n%s", structResult.Code)
 	}
 
-	// String should have no tags
-	if !strings.Contains(structResult.Code, "AccountName string\n") {
-		t.Errorf("expected AccountName to have no tags\nGot:\n%s", structResult.Code)
+	// String now gets omit tags ("" stands in for null).
+	if !strings.Contains(structResult.Code, "AccountName string `json:\",omitempty,omitzero\"`") {
+		t.Errorf("expected AccountName to have omit tags\nGot:\n%s", structResult.Code)
 	}
 
 	// Collection subclass field: NO pointer prefix, NO omit tags

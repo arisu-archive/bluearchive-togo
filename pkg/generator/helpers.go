@@ -220,6 +220,18 @@ func isCSValueType(csType string, registry *types.Registry, namespace string) bo
 	return false
 }
 
+// isCSStringLikeType returns true for C# reference types whose Go counterparts
+// have a usable Go-zero value (`""` or `nil`) that we can omit on the wire.
+// `string` and `object` (Go: `any`) qualify.
+//
+// Trade-off: in C#, the default for a `string` field is `null`, which Newtonsoft's
+// DefaultValueHandling.Ignore would skip while still writing `""`. Go has no nil-string,
+// so we conflate the two and omit `""` as well. This is the closest representable
+// mapping; consumers that need to distinguish must use `string?` (mapped to `*string`).
+func isCSStringLikeType(csType string) bool {
+	return csType == "string" || csType == "object"
+}
+
 // isCSReferenceClassType checks if a C# type name resolves to a class (not enum,
 // not interface, not abstract) in the registry. In C#, all class-type fields are
 // inherently nullable (reference types), so they should be represented as pointers in Go.
@@ -247,11 +259,15 @@ func isCSReferenceClassType(csType string, registry *types.Registry, namespace s
 }
 
 // shouldApplyOmitTags decides whether omitempty/omitzero tags should be applied.
-// Returns true for nullable types, value types, and reference class types.
-// Returns false for non-nullable collection/string/array reference types because
-// omitting them causes null on the C# side, leading to NullReferenceException.
+// Returns true for nullable types, value types, reference class types, and
+// string-like reference types (string, object). Returns false for non-nullable
+// collection/array reference types because Go nil collections marshal as `null`
+// while C# would write `[]`/`{}`; omitting them changes wire shape.
 func shouldApplyOmitTags(csType string, registry *types.Registry, namespace string, namespaceMappings map[string]string) bool {
-	return isCSNullableType(csType) || isCSValueType(csType, registry, namespace) || isCSReferenceClassType(csType, registry, namespace, namespaceMappings)
+	return isCSNullableType(csType) ||
+		isCSValueType(csType, registry, namespace) ||
+		isCSStringLikeType(csType) ||
+		isCSReferenceClassType(csType, registry, namespace, namespaceMappings)
 }
 
 // sanitizePackageName ensures package name is valid
