@@ -1067,6 +1067,31 @@ func TestCollectionSubclass_NoPointerNoOmitTags(t *testing.T) {
 	}
 }
 
+func TestForceOmitZeroForStructValueTypes(t *testing.T) {
+	registry := types.NewRegistry()
+	mapper := types.NewMapper(registry, nil, nil)
+	// --omit-empty only; H2 should promote to omitzero for MxTime.
+	gen := NewStructGenerator(mapper, true, false)
+
+	class := &types.ClassInfo{
+		Name: "WithTime", Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "When", Type: "DateTime", Modifiers: []string{"public"}},
+			{Name: "Count", Type: "int", Modifiers: []string{"public"}},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	if !strings.Contains(result.Code, "When MxTime `json:\",omitzero\"`") {
+		t.Errorf("expected MxTime field to be tagged ,omitzero (omitempty no-op promoted)\nGot:\n%s", result.Code)
+	}
+	if !strings.Contains(result.Code, "Count int32 `json:\",omitempty\"`") {
+		t.Errorf("expected ordinary int field to keep ,omitempty\nGot:\n%s", result.Code)
+	}
+}
+
 func TestParser_DefaultValueAttribute(t *testing.T) {
 	cs := `
 namespace Test {

@@ -155,12 +155,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			}
 			defaults = append(defaults, d)
 			wrapper := wrapperTypeName(class.Name, fieldName)
-			tag := defaultValueJSONTag(jsonName)
+			tag := buildExplicitJSONTag(jsonName, []string{"omitzero"})
 			builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, wrapper, tag))
 			return nil
 		}
 
-		jsonTag := g.buildJSONTag(jsonName, applyOmit)
+		jsonTag := g.buildJSONTag(jsonName, applyOmit, goType)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
 	}
@@ -220,42 +220,62 @@ func (g *StructGenerator) synthesizeStringEnumDefault(csType string, tags []stri
 	return &lit
 }
 
-// defaultValueJSONTag emits the json tag for a DefaultValue-bearing field.
-// Always carries `,omitzero` so the wrapper type's IsZero method is consulted;
-// any existing omitempty/omitzero flag from `shouldApplyOmitTags` is replaced
-// because Go-zero-based omission would invert C# DefaultValueHandling.Ignore
-// for any non-zero declared default.
-func defaultValueJSONTag(jsonName string) string {
-	if jsonName == "" {
-		return " `json:\",omitzero\"`"
-	}
-	return fmt.Sprintf(" `json:\"%s,omitzero\"`", jsonName)
-}
-
 // buildJSONTag generates a JSON struct tag. If jsonName is empty, it will emit
 // `json:",omitempty"` style tags (no explicit name). If jsonName is non-empty,
 // it will emit `json:"name,omitempty"`. The applyOmit parameter controls whether
 // omitempty/omitzero flags are included; when false, only the explicit name (if any)
 // is emitted. This prevents non-nullable reference types from being omitted.
-func (g *StructGenerator) buildJSONTag(jsonName string, applyOmit bool) string {
+//
+// goType is consulted only for H2: encoding/json's omitempty is a no-op on
+// non-pointer struct types (MxTime, time.Duration, Vector*, ...), so when the
+// caller asked for omitempty on such a type we substitute omitzero, which honors
+// IsZero or reflect.Value.IsZero (Go 1.24+).
+func (g *StructGenerator) buildJSONTag(jsonName string, applyOmit bool, goType string) string {
 	if jsonName == "" && (!applyOmit || (!g.omitEmpty && !g.omitZero)) {
 		return "" // No JSON tags needed
 	}
 
+	wantEmpty := applyOmit && g.omitEmpty
+	wantZero := applyOmit && g.omitZero
+	if wantEmpty && !wantZero && isOmitEmptyNoOpType(goType) {
+		// Promote: omitempty is silently useless here, omitzero does the job.
+		wantEmpty = false
+		wantZero = true
+	}
 	var flags []string
-	if applyOmit && g.omitEmpty {
+	if wantEmpty {
 		flags = append(flags, "omitempty")
 	}
-	if applyOmit && g.omitZero {
+	if wantZero {
 		flags = append(flags, "omitzero")
 	}
 
+	return buildExplicitJSONTag(jsonName, flags)
+}
+
+// buildExplicitJSONTag formats a `json:"..."` struct tag from an explicit name
+// and an explicit flag list. Both may be empty independently.
+func buildExplicitJSONTag(jsonName string, flags []string) string {
+	if jsonName == "" && len(flags) == 0 {
+		return ""
+	}
 	if jsonName == "" {
-		// No explicit name; preserve Go field name behavior.
 		return fmt.Sprintf(" `json:\",%s\"`", strings.Join(flags, ","))
 	}
 	if len(flags) == 0 {
 		return fmt.Sprintf(" `json:\"%s\"`", jsonName)
 	}
 	return fmt.Sprintf(" `json:\"%s,%s\"`", jsonName, strings.Join(flags, ","))
+}
+
+// isOmitEmptyNoOpType reports whether `omitempty` is silently ignored for the
+// given Go type — true for non-pointer struct value types whose JSON output
+// can never be "empty" by encoding/json's definition.
+func isOmitEmptyNoOpType(goType string) bool {
+	switch goType {
+	case "MxTime", "time.Time", "time.Duration",
+		"Vector2", "Vector3", "Vector4", "Quaternion", "Color":
+		return true
+	}
+	return false
 }
