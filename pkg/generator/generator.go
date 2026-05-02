@@ -3,6 +3,7 @@ package generator
 import (
 	"fmt"
 
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/jsonconv"
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
 )
 
@@ -55,21 +56,63 @@ func NewGenerator(mapper *types.Mapper, packageName string, opts ...GeneratorOpt
 	return g
 }
 
-// GenerateFile generates a complete Go file with package, imports, and type definition
+// GenerateFile generates a complete Go file with package, imports, and type definition.
+//
+// Dispatch order for classes carrying [JsonConverter(typeof(X))]:
+//  1. ClassPreProcessor — may mutate ClassInfo (e.g. inject field-level
+//     converter on a specific field).
+//  2. Class-level Handler — full replacement of default emission (e.g.
+//     KillLogCollection map alias).
+//  3. Default TypeGenerator dispatch (Enum/KeyedCollection/Collection/Struct).
+//  4. ClassPostProcessor — appends supplementary code/imports to the same
+//     file (e.g. polymorphic wrapper next to a base struct).
 func (g *Generator) GenerateFile(class *types.ClassInfo) (string, error) {
-	// Find appropriate generator
-	for _, gen := range g.generators {
-		if gen.CanHandle(class) {
-			code, err := gen.Generate(class)
+	if class.JsonConverter != "" {
+		if pp, ok := jsonconv.LookupClassPreProcessor(class.JsonConverter); ok {
+			if err := pp.PreProcess(class, g.mapper.Registry()); err != nil {
+				return "", fmt.Errorf("pre-processor %s: %w", pp.Name(), err)
+			}
+		}
+
+		if h, ok := jsonconv.Lookup(class.JsonConverter); ok {
+			res, err := h.Emit(class)
 			if err != nil {
 				return "", err
 			}
-			// If no code was generated (empty type), return empty string
-			if code.Code == "" {
+			if res.Code == "" {
 				return "", nil
 			}
-			return g.assembler.AssembleFile(code), nil
+			return g.assembler.AssembleFile(&GeneratedCode{
+				Code:    res.Code,
+				Imports: res.Imports,
+			}), nil
 		}
+	}
+
+	for _, gen := range g.generators {
+		if !gen.CanHandle(class) {
+			continue
+		}
+		code, err := gen.Generate(class)
+		if err != nil {
+			return "", err
+		}
+		if code.Code == "" {
+			return "", nil
+		}
+		if class.JsonConverter != "" {
+			if pp, ok := jsonconv.LookupClassPostProcessor(class.JsonConverter); ok {
+				extra, err := pp.PostProcess(class, g.mapper.Registry())
+				if err != nil {
+					return "", fmt.Errorf("post-processor %s: %w", pp.Name(), err)
+				}
+				if extra.Code != "" {
+					code.Code += extra.Code
+					code.Imports = append(code.Imports, extra.Imports...)
+				}
+			}
+		}
+		return g.assembler.AssembleFile(code), nil
 	}
 	return "", fmt.Errorf("no generator found for class: %s", class.Name)
 }

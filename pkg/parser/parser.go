@@ -138,11 +138,15 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 		EnumValues:  make([]types.EnumValue, 0),
 	}
 
+	// Extract type-level [JsonConverter(typeof(X))] for both enums and reference
+	// classes. Stored as the short converter name so internal handlers can route
+	// (see pkg/converter/jsonconv).
+	if arg, ok := p.extractAttributeArg(node, source, "JsonConverter"); ok {
+		class.JsonConverter = stripTypeofShortName(arg)
+	}
+
 	// For enums, extract enum members
 	if isEnum {
-		if p.hasAttribute(node, source, "StringEnumConverter") {
-			class.IsStringEnum = true
-		}
 		bodyNode := node.ChildByFieldName("body")
 		if bodyNode != nil {
 			p.extractEnumMembers(bodyNode, source, class)
@@ -336,19 +340,21 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 			if hasJsonProperty {
 				tags = append(tags, "JsonProperty")
 			}
-			if p.hasAttribute(node, source, "StringEnumConverter") {
-				tags = append(tags, "StringEnumConverter")
-			}
 			var defaultValue *string
 			if raw, ok := p.extractAttributeArg(node, source, "DefaultValue"); ok {
 				defaultValue = &raw
 			}
+			var jsonConverter string
+			if arg, ok := p.extractAttributeArg(node, source, "JsonConverter"); ok {
+				jsonConverter = stripTypeofShortName(arg)
+			}
 			class.Fields = append(class.Fields, types.FieldInfo{
-				Name:         fieldName,
-				Type:         fieldType,
-				Tags:         tags,
-				Modifiers:    modifiers,
-				DefaultValue: defaultValue,
+				Name:          fieldName,
+				Type:          fieldType,
+				Tags:          tags,
+				Modifiers:     modifiers,
+				DefaultValue:  defaultValue,
+				JsonConverter: jsonConverter,
 			})
 		}
 	}
@@ -437,21 +443,23 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 	if hasJsonProperty {
 		tags = append(tags, "JsonProperty")
 	}
-	if p.hasAttribute(node, source, "StringEnumConverter") {
-		tags = append(tags, "StringEnumConverter")
-	}
 	var defaultValue *string
 	if raw, ok := p.extractAttributeArg(node, source, "DefaultValue"); ok {
 		defaultValue = &raw
 	}
+	var jsonConverter string
+	if arg, ok := p.extractAttributeArg(node, source, "JsonConverter"); ok {
+		jsonConverter = stripTypeofShortName(arg)
+	}
 	class.Properties = append(class.Properties, types.PropertyInfo{
-		Name:         propName,
-		Type:         propType,
-		Tags:         tags,
-		Modifiers:    modifiers,
-		HasGetter:    hasGetter,
-		HasSetter:    hasSetter,
-		DefaultValue: defaultValue,
+		Name:          propName,
+		Type:          propType,
+		Tags:          tags,
+		Modifiers:     modifiers,
+		HasGetter:     hasGetter,
+		HasSetter:     hasSetter,
+		DefaultValue:  defaultValue,
+		JsonConverter: jsonConverter,
 	})
 }
 
@@ -670,6 +678,21 @@ func findAttributeArg(text, attrName string) (string, bool) {
 
 func isIdentChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// stripTypeofShortName extracts the short type name from a `typeof(X)` argument.
+// Inputs like "typeof(StringEnumConverter)" or "typeof(MX.X.KillLogCollectionConverter)"
+// return "StringEnumConverter" or "KillLogCollectionConverter" respectively. If the
+// argument is not a typeof(...) expression, the trimmed input is returned unchanged.
+func stripTypeofShortName(arg string) string {
+	s := strings.TrimSpace(arg)
+	if strings.HasPrefix(s, "typeof(") && strings.HasSuffix(s, ")") {
+		s = strings.TrimSpace(s[len("typeof(") : len(s)-1])
+	}
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		s = s[i+1:]
+	}
+	return s
 }
 
 // isValidIdentifier checks if a name is a valid Go identifier

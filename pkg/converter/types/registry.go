@@ -19,18 +19,19 @@ type ClassInfo struct {
 	Properties   []PropertyInfo
 	Methods      []MethodInfo
 	EnumValues   []EnumValue
-	IsInterface  bool
-	IsEnum       bool
-	IsStringEnum bool // [JsonConverter(typeof(StringEnumConverter))] on enum declaration
-	IsAbstract   bool // abstract class — fields typed as abstract classes are skipped
+	IsInterface   bool
+	IsEnum        bool
+	JsonConverter string // short name from [JsonConverter(typeof(X))] at type level; "" if absent
+	IsAbstract    bool   // abstract class — fields typed as abstract classes are skipped
 }
 
 type FieldInfo struct {
-	Name         string
-	Type         string
-	Tags         []string
-	Modifiers    []string
-	DefaultValue *string // raw C# literal from [DefaultValue(...)]; nil if absent
+	Name          string
+	Type          string
+	Tags          []string
+	Modifiers     []string
+	DefaultValue  *string // raw C# literal from [DefaultValue(...)]; nil if absent
+	JsonConverter string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
 }
 
 type EnumValue struct {
@@ -39,13 +40,14 @@ type EnumValue struct {
 }
 
 type PropertyInfo struct {
-	Name         string
-	Type         string
-	Tags         []string
-	Modifiers    []string
-	HasGetter    bool
-	HasSetter    bool
-	DefaultValue *string // raw C# literal from [DefaultValue(...)]; nil if absent
+	Name          string
+	Type          string
+	Tags          []string
+	Modifiers     []string
+	HasGetter     bool
+	HasSetter     bool
+	DefaultValue  *string // raw C# literal from [DefaultValue(...)]; nil if absent
+	JsonConverter string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
 }
 
 type MethodInfo struct {

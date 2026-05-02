@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/jsonconv"
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
 )
 
@@ -50,6 +51,7 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 	var builder strings.Builder
 	allImports := make(map[string]bool)
 	var defaults []defaultedField
+	var convertedFieldWrappers []string
 
 	// If this type has no serializable members, do not generate a type.
 	// Returning an empty code block is intentional: empty types shouldn't
@@ -94,7 +96,7 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		builder.WriteString(fmt.Sprintf("\t%s\n", goType))
 	}
 
-	emit := func(memberName, csType string, tags, modifiers []string, defaultValue *string) error {
+	emit := func(memberName, csType string, tags, modifiers []string, defaultValue *string, jsonConverter string) error {
 		goType, memberImports, err := g.mapper.MapTypeWithContext(csType, class.Namespace, class.Name)
 		if err != nil {
 			if errors.Is(err, types.ErrEmptyInterface) {
@@ -103,8 +105,17 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			return fmt.Errorf("in class '%s' (namespace: %s), member '%s' has type '%s': %w",
 				class.Name, class.Namespace, memberName, csType, err)
 		}
+		// Skip abstract-typed fields by default, but make an exception when a
+		// FieldHandler is registered for the field's JsonConverter — the handler
+		// supplies a concrete Go type (typically a polymorphic wrapper) that
+		// rescues the field from being dropped.
 		if isAbstractType(csType, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings()) {
-			return nil
+			if jsonConverter == "" {
+				return nil
+			}
+			if _, ok := jsonconv.LookupField(jsonConverter); !ok {
+				return nil
+			}
 		}
 		for _, imp := range memberImports {
 			allImports[imp] = true
@@ -112,7 +123,7 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 
 		// [JsonConverter(typeof(StringEnumConverter))] field-level override:
 		// wire format is the enum member's string name, so the Go field becomes string.
-		if hasTag(tags, "StringEnumConverter") {
+		if jsonConverter == "StringEnumConverter" {
 			goType = "string"
 		}
 
@@ -126,11 +137,11 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		// is a string-typed enum and no explicit DefaultValue exists. Covers:
 		//   H1: [StringEnumConverter] field override (goType forced to "string")
 		//   H6: enum declared with [JsonConverter(typeof(StringEnumConverter))]
-		//       at the type level — the registry marks it IsStringEnum.
+		//       at the type level — the registry marks the enum's JsonConverter.
 		// Without this, Go's "" never matches the enum's 0-th member name and
 		// omitzero never fires for the field's natural default state.
 		if defaultValue == nil {
-			if synth := g.synthesizeStringEnumDefault(csType, tags); synth != nil {
+			if synth := g.synthesizeStringEnumDefault(csType, jsonConverter); synth != nil {
 				defaultValue = synth
 			}
 		}
@@ -160,18 +171,51 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			return nil
 		}
 
+		// Field-level JsonConverter wrapper path: a registered FieldHandler emits
+		// a per-field wrapper type with custom Marshal/Unmarshal, and the field's
+		// Go type is swapped to that wrapper. Skipped for StringEnumConverter
+		// (handled inline above as a plain type substitution). A handler may
+		// return an empty Result.Code when the wrapper type is emitted centrally
+		// elsewhere (e.g. a polymorphic wrapper from a ClassPostProcessor) — in
+		// that case only swap the type.
+		if jsonConverter != "" && jsonConverter != "StringEnumConverter" {
+			if fh, ok := jsonconv.LookupField(jsonConverter); ok {
+				// Wrappers cannot be defined as `type X *T` and have methods,
+				// so strip pointer prefix before passing into the handler and
+				// restore it onto the wrapper name afterwards. Preserves the
+				// original field's nullability semantics.
+				isPtr := strings.HasPrefix(goType, "*")
+				inner := strings.TrimPrefix(goType, "*")
+				wrapper, res, err := fh.Wrap(class.Name+fieldName, inner)
+				if err != nil {
+					return fmt.Errorf("in class '%s', member '%s': %w", class.Name, memberName, err)
+				}
+				if res.Code != "" {
+					convertedFieldWrappers = append(convertedFieldWrappers, res.Code)
+				}
+				for _, imp := range res.Imports {
+					allImports[imp] = true
+				}
+				if isPtr {
+					goType = "*" + wrapper
+				} else {
+					goType = wrapper
+				}
+			}
+		}
+
 		jsonTag := g.buildJSONTag(jsonName, applyOmit, goType)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
 	}
 
 	if err := iteratePublicFields(class, func(field types.FieldInfo) error {
-		return emit(field.Name, field.Type, field.Tags, field.Modifiers, field.DefaultValue)
+		return emit(field.Name, field.Type, field.Tags, field.Modifiers, field.DefaultValue, field.JsonConverter)
 	}); err != nil {
 		return nil, err
 	}
 	if err := iteratePublicProperties(class, func(prop types.PropertyInfo) error {
-		return emit(prop.Name, prop.Type, prop.Tags, prop.Modifiers, prop.DefaultValue)
+		return emit(prop.Name, prop.Type, prop.Tags, prop.Modifiers, prop.DefaultValue, prop.JsonConverter)
 	}); err != nil {
 		return nil, err
 	}
@@ -190,6 +234,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		allImports["fmt"] = true
 	}
 
+	// Wrapper types from field-level [JsonConverter(typeof(X))] handlers.
+	for _, code := range convertedFieldWrappers {
+		builder.WriteString("\n")
+		builder.WriteString(code)
+	}
+
 	importsList := make([]string, 0, len(allImports))
 	for imp := range allImports {
 		importsList = append(importsList, imp)
@@ -202,9 +252,9 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 }
 
 // synthesizeStringEnumDefault returns a quoted string literal for the 0-th
-// member of the enum referenced by csType (or by a [StringEnumConverter] tag
-// applied at the field level), or nil if no synthesis applies.
-func (g *StructGenerator) synthesizeStringEnumDefault(csType string, tags []string) *string {
+// member of the enum referenced by csType (or by a [StringEnumConverter] applied
+// at the field level), or nil if no synthesis applies.
+func (g *StructGenerator) synthesizeStringEnumDefault(csType string, fieldConverter string) *string {
 	reg := g.mapper.Registry()
 	if reg == nil {
 		return nil
@@ -213,7 +263,7 @@ func (g *StructGenerator) synthesizeStringEnumDefault(csType string, tags []stri
 	if err != nil || class == nil || !class.IsEnum || len(class.EnumValues) == 0 {
 		return nil
 	}
-	if !class.IsStringEnum && !hasTag(tags, "StringEnumConverter") {
+	if class.JsonConverter != "StringEnumConverter" && fieldConverter != "StringEnumConverter" {
 		return nil
 	}
 	lit := fmt.Sprintf("%q", class.EnumValues[0].Name)

@@ -51,20 +51,20 @@ import (
 	"time"
 )
 
-// ResponsePacket represents a generic response packet structure
+// ResponsePacket represents a generic response packet structure.
 func (r *ResponsePacket) GetResponsePacket() *ResponsePacket {
 	return r
 }
 
-// SetResponsePacket sets the response packet data
+// SetResponsePacket sets the response packet data.
 func (r *ResponsePacket) SetResponsePacket(nr ResponsePacket) {
 	*r = nr
 }
 
-// MxTime represents a custom time type for MX protocol
+// MxTime represents a custom time type for MX protocol.
 type MxTime time.Time
 
-// MarshalJSON implements the json.Marshaler interface
+// MarshalJSON implements the json.Marshaler interface.
 func (mt MxTime) MarshalJSON() ([]byte, error) {
 	b, err := json.Marshal(time.Time(mt).Format("2006-01-02T15:04:05"))
 	if err != nil {
@@ -73,7 +73,7 @@ func (mt MxTime) MarshalJSON() ([]byte, error) {
 	return b, nil
 }
 
-// UnmarshalJSON implements the json.Unmarshaler interface
+// UnmarshalJSON implements the json.Unmarshaler interface.
 func (mt *MxTime) UnmarshalJSON(data []byte) error {
 	s := strings.Trim(string(data), "\"")
 	parsedTime, err := time.Parse("2006-01-02T15:04:05", s)
@@ -87,7 +87,7 @@ func (mt *MxTime) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Add adds a duration to the MxTime and returns a new MxTime
+// Add adds a duration to the MxTime and returns a new MxTime.
 func (mt MxTime) Add(d time.Duration) MxTime {
 	return MxTime(time.Time(mt).Add(d))
 }

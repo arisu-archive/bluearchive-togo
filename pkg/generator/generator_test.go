@@ -90,14 +90,14 @@ func TestEnumGenerator_Generate(t *testing.T) {
 	}
 }
 
-func TestEnumGenerator_GenerateStringEnum(t *testing.T) {
+func TestGenerator_StringEnumViaJsonConverter(t *testing.T) {
 	mapper := createTestMapper()
-	gen := NewEnumGenerator(mapper)
+	gen := NewGenerator(mapper, "test")
 
 	class := &types.ClassInfo{
-		Name:         "GroupTag",
-		IsEnum:       true,
-		IsStringEnum: true,
+		Name:          "GroupTag",
+		IsEnum:        true,
+		JsonConverter: "StringEnumConverter",
 		EnumValues: []types.EnumValue{
 			{Name: "None", Value: "0"},
 			{Name: "Group01", Value: "1"},
@@ -105,13 +105,9 @@ func TestEnumGenerator_GenerateStringEnum(t *testing.T) {
 		},
 	}
 
-	code, err := gen.Generate(class)
+	code, err := gen.GenerateFile(class)
 	if err != nil {
-		t.Fatalf("Generate() error = %v", err)
-	}
-
-	if len(code.Imports) > 0 {
-		t.Errorf("Generate() imports = %v, expected nil or empty", code.Imports)
+		t.Fatalf("GenerateFile() error = %v", err)
 	}
 
 	expectedSubstrings := []string{
@@ -120,16 +116,13 @@ func TestEnumGenerator_GenerateStringEnum(t *testing.T) {
 		`GroupTag_Group01 GroupTag = "Group01"`,
 		`GroupTag_Group02 GroupTag = "Group02"`,
 	}
-
 	for _, substr := range expectedSubstrings {
-		if !strings.Contains(code.Code, substr) {
-			t.Errorf("Generate() code does not contain expected substring: %s\nGot:\n%s", substr, code.Code)
+		if !strings.Contains(code, substr) {
+			t.Errorf("GenerateFile() does not contain expected substring: %s\nGot:\n%s", substr, code)
 		}
 	}
-
-	// Ensure no int32 appears
-	if strings.Contains(code.Code, "int32") {
-		t.Errorf("Generate() string enum should not contain int32, got:\n%s", code.Code)
+	if strings.Contains(code, "int32") {
+		t.Errorf("string enum should not contain int32, got:\n%s", code)
 	}
 }
 
@@ -1349,7 +1342,7 @@ func TestDefaultValue_StringEnumConverter_FieldOverride(t *testing.T) {
 		Name:      "Holder",
 		Namespace: "Test",
 		Fields: []types.FieldInfo{
-			{Name: "E", Type: "MyEnum", Modifiers: []string{"public"}, Tags: []string{"StringEnumConverter"}},
+			{Name: "E", Type: "MyEnum", Modifiers: []string{"public"}, JsonConverter: "StringEnumConverter"},
 		},
 	}
 	result, err := gen.Generate(class)
@@ -1371,9 +1364,9 @@ func TestDefaultValue_StringEnumConverter_FieldOverride(t *testing.T) {
 
 func TestDefaultValue_StringEnumAtTypeLevel(t *testing.T) {
 	registry := types.NewRegistry()
-	// H6: enum is itself a string-enum (IsStringEnum = true).
+	// H6: enum is itself a string-enum (JsonConverter = "StringEnumConverter").
 	registry.Register(&types.ClassInfo{
-		Name: "Mode", Namespace: "Test", IsEnum: true, IsStringEnum: true,
+		Name: "Mode", Namespace: "Test", IsEnum: true, JsonConverter: "StringEnumConverter",
 		EnumValues: []types.EnumValue{{Name: "Idle"}, {Name: "Active"}},
 	})
 	mapper := types.NewMapper(registry, nil, nil)
@@ -1401,7 +1394,6 @@ func TestDefaultValue_StringEnumAtTypeLevel(t *testing.T) {
 		}
 	}
 }
-
 func TestDefaultValue_UnparseableLiteralReturnsError(t *testing.T) {
 	mapper := types.NewMapper(types.NewRegistry(), nil, nil)
 	gen := NewStructGenerator(mapper, true, true)
