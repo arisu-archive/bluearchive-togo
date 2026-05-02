@@ -22,21 +22,21 @@ type defaultedField struct {
 // methods on exported types in some contexts, and the wrapper itself does not
 // need to be exported because it only appears as a field type).
 //
-// We export the wrapper (no leading underscore on the second segment) so that
-// downstream packages importing the generated code can reference the field
-// type for casts. Naming pattern: `<Struct>_<Field>Default`.
+// We export the wrapper so downstream packages importing the generated code
+// can reference the field type for casts. Naming pattern:
+// `<Struct><Field>Default` (PascalCase, no separators).
 func wrapperTypeName(structName, fieldName string) string {
-	return structName + "_" + fieldName + "Default"
+	return structName + fieldName + "Default"
 }
 
 // emitDefaultWrapper renders the wrapper type and its IsZero method.
 // Output is a self-contained Go declaration block, ready to drop into the
 // generated file alongside the owning struct.
 //
-//	type <Struct>_<Field>Default <GoType>
+//	type <Struct><Field>Default <GoType>
 //
-//	func (s <Struct>_<Field>Default) IsZero() bool {
-//		return s == <Struct>_<Field>Default(<lit>)
+//	func (s <Struct><Field>Default) IsZero() bool {
+//		return s == <Struct><Field>Default(<lit>)
 //	}
 //
 // Multi-line body keeps long wrapper-name + qualified-literal combinations

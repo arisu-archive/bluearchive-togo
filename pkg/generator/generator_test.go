@@ -1168,12 +1168,12 @@ func TestDefaultValue_NumericField(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	wantContains := []string{
-		"Index Slot_IndexDefault `json:\",omitzero\"`",
-		"type Slot_IndexDefault int32",
-		"func (s Slot_IndexDefault) IsZero() bool {\n\treturn s == Slot_IndexDefault(-1)\n}",
+		"Index SlotIndexDefault `json:\",omitzero\"`",
+		"type SlotIndexDefault int32",
+		"func (s SlotIndexDefault) IsZero() bool {\n\treturn s == SlotIndexDefault(-1)\n}",
 		"func (x *Slot) UnmarshalJSON(data []byte) error",
 		"v := aliasSlot{",
-		"Index: Slot_IndexDefault(-1),",
+		"Index: SlotIndexDefault(-1),",
 		"*x = Slot(v)",
 	}
 	for _, w := range wantContains {
@@ -1208,10 +1208,10 @@ func TestDefaultValue_StringField(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	wantContains := []string{
-		`Label Tag_LabelDefault ` + "`json:\",omitzero\"`",
-		"type Tag_LabelDefault string",
-		"func (s Tag_LabelDefault) IsZero() bool {\n\treturn s == Tag_LabelDefault(\"none\")\n}",
-		`Label: Tag_LabelDefault("none"),`,
+		`Label TagLabelDefault ` + "`json:\",omitzero\"`",
+		"type TagLabelDefault string",
+		"func (s TagLabelDefault) IsZero() bool {\n\treturn s == TagLabelDefault(\"none\")\n}",
+		`Label: TagLabelDefault("none"),`,
 	}
 	for _, w := range wantContains {
 		if !strings.Contains(result.Code, w) {
@@ -1241,10 +1241,10 @@ func TestDefaultValue_EnumMember(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	wantContains := []string{
-		"E Wrap_EDefault `json:\",omitzero\"`",
-		"type Wrap_EDefault MyEnum",
-		"func (s Wrap_EDefault) IsZero() bool {\n\treturn s == Wrap_EDefault(MyEnum_Other)\n}",
-		"E: Wrap_EDefault(MyEnum_Other),",
+		"E WrapEDefault `json:\",omitzero\"`",
+		"type WrapEDefault MyEnum",
+		"func (s WrapEDefault) IsZero() bool {\n\treturn s == WrapEDefault(MyEnum_Other)\n}",
+		"E: WrapEDefault(MyEnum_Other),",
 	}
 	for _, w := range wantContains {
 		if !strings.Contains(result.Code, w) {
@@ -1282,10 +1282,10 @@ func TestDefaultValue_EnumMember_CrossPackage(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	wantContains := []string{
-		"ExtensionType EchelonPresetGroupDB_ExtensionTypeDefault `json:\",omitzero\"`",
-		"type EchelonPresetGroupDB_ExtensionTypeDefault flatdata.EchelonExtensionType",
-		"func (s EchelonPresetGroupDB_ExtensionTypeDefault) IsZero() bool {\n\treturn s == EchelonPresetGroupDB_ExtensionTypeDefault(flatdata.EchelonExtensionTypeBase)\n}",
-		"ExtensionType: EchelonPresetGroupDB_ExtensionTypeDefault(flatdata.EchelonExtensionTypeBase),",
+		"ExtensionType EchelonPresetGroupDBExtensionTypeDefault `json:\",omitzero\"`",
+		"type EchelonPresetGroupDBExtensionTypeDefault flatdata.EchelonExtensionType",
+		"func (s EchelonPresetGroupDBExtensionTypeDefault) IsZero() bool {\n\treturn s == EchelonPresetGroupDBExtensionTypeDefault(flatdata.EchelonExtensionTypeBase)\n}",
+		"ExtensionType: EchelonPresetGroupDBExtensionTypeDefault(flatdata.EchelonExtensionTypeBase),",
 	}
 	for _, w := range wantContains {
 		if !strings.Contains(result.Code, w) {
@@ -1326,7 +1326,7 @@ func TestDefaultValue_MixedStruct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
-	if !strings.Contains(result.Code, "Slot Mix_SlotDefault `json:\",omitzero\"`") {
+	if !strings.Contains(result.Code, "Slot MixSlotDefault `json:\",omitzero\"`") {
 		t.Errorf("expected wrapper for Slot\nGot:\n%s", result.Code)
 	}
 	if !strings.Contains(result.Code, "Name string `json:\",omitempty,omitzero\"`") {
@@ -1357,10 +1357,10 @@ func TestDefaultValue_StringEnumConverter_FieldOverride(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	wantContains := []string{
-		"E Holder_EDefault `json:\",omitzero\"`",
-		"type Holder_EDefault string",
-		"func (s Holder_EDefault) IsZero() bool {\n\treturn s == Holder_EDefault(\"None\")\n}",
-		`E: Holder_EDefault("None"),`,
+		"E HolderEDefault `json:\",omitzero\"`",
+		"type HolderEDefault string",
+		"func (s HolderEDefault) IsZero() bool {\n\treturn s == HolderEDefault(\"None\")\n}",
+		`E: HolderEDefault("None"),`,
 	}
 	for _, w := range wantContains {
 		if !strings.Contains(result.Code, w) {
@@ -1391,9 +1391,9 @@ func TestDefaultValue_StringEnumAtTypeLevel(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	wantContains := []string{
-		"M Holder_MDefault `json:\",omitzero\"`",
-		"type Holder_MDefault Mode",
-		"func (s Holder_MDefault) IsZero() bool {\n\treturn s == Holder_MDefault(\"Idle\")\n}",
+		"M HolderMDefault `json:\",omitzero\"`",
+		"type HolderMDefault Mode",
+		"func (s HolderMDefault) IsZero() bool {\n\treturn s == HolderMDefault(\"Idle\")\n}",
 	}
 	for _, w := range wantContains {
 		if !strings.Contains(result.Code, w) {
