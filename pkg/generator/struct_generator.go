@@ -96,7 +96,8 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		builder.WriteString(fmt.Sprintf("\t%s\n", goType))
 	}
 
-	emit := func(memberName, csType string, tags, modifiers []string, defaultValue *string, jsonConverter string) error {
+	emit := func(memberName, csType string, tags, modifiers []string, defaultValue *string, jsonConverter string,
+		jsonNameOverride *string, nullHandling, defaultHandling string) error {
 		goType, memberImports, err := g.mapper.MapTypeWithContext(csType, class.Namespace, class.Name)
 		if err != nil {
 			if errors.Is(err, types.ErrEmptyInterface) {
@@ -129,9 +130,20 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 
 		fieldName := toExportedName(memberName)
 		jsonName := ""
-		if !isPublicMember(modifiers) && hasTag(tags, "JsonProperty") {
+		switch {
+		case jsonNameOverride != nil:
+			jsonName = *jsonNameOverride
+		case !isPublicMember(modifiers) && hasTag(tags, "JsonProperty"):
 			jsonName = toLowerCamelName(memberName)
 		}
+
+		// Per-field omit-policy overrides from [JsonProperty] named args.
+		// Include short-circuits all omission (no wrapper, no flags); Ignore
+		// upgrades the field tag even when the global flags are off.
+		forceInclude := nullHandling == "Include" || defaultHandling == "Include"
+		forceOmit := nullHandling == "Ignore" ||
+			defaultHandling == "Ignore" ||
+			defaultHandling == "IgnoreAndPopulate"
 
 		// Synthesize DefaultValue from the 0-th enum member when the wire form
 		// is a string-typed enum and no explicit DefaultValue exists. Covers:
@@ -140,7 +152,9 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 		//       at the type level — the registry marks the enum's JsonConverter.
 		// Without this, Go's "" never matches the enum's 0-th member name and
 		// omitzero never fires for the field's natural default state.
-		if defaultValue == nil {
+		// Skipped under forceInclude — explicit DefaultValueHandling.Include
+		// forbids any omit-on-default behavior.
+		if defaultValue == nil && !forceInclude {
 			if synth := g.synthesizeStringEnumDefault(csType, jsonConverter); synth != nil {
 				defaultValue = synth
 			}
@@ -148,9 +162,12 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 
 		applyOmit := shouldApplyOmitTags(csType, g.mapper.Registry(), class.Namespace, g.mapper.NamespaceMappings())
 
-		// DefaultValue path: per-field wrapper type with IsZero, force ,omitzero tag.
-		// The wrapper carries the comparison; the existing omit-flag logic doesn't apply.
-		if defaultValue != nil {
+		// DefaultValue path: per-field wrapper type with IsZero + UnmarshalJSON
+		// populate. forceInclude (DefaultValueHandling.Include) drops the wrapper
+		// entirely — Newtonsoft Include disables omit-on-default and never populates
+		// either (Populate is a separate enum value). Strict-C# alignment: no
+		// IsZero, no populate.
+		if defaultValue != nil && !forceInclude {
 			lit, litImports, err := convertCSDefaultLiteralToGo(*defaultValue, csType, g.mapper, class.Namespace)
 			if err != nil {
 				return fmt.Errorf("in class '%s', member '%s': %w", class.Name, memberName, err)
@@ -171,13 +188,13 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			return nil
 		}
 
-		// Field-level JsonConverter wrapper path: a registered FieldHandler emits
-		// a per-field wrapper type with custom Marshal/Unmarshal, and the field's
-		// Go type is swapped to that wrapper. Skipped for StringEnumConverter
-		// (handled inline above as a plain type substitution). A handler may
-		// return an empty Result.Code when the wrapper type is emitted centrally
-		// elsewhere (e.g. a polymorphic wrapper from a ClassPostProcessor) — in
-		// that case only swap the type.
+		// Field-level JsonConverter wrapper path: a registered FieldHandler
+		// emits a per-field wrapper type with custom Marshal/Unmarshal, and the
+		// field's Go type is swapped to that wrapper. Skipped for StringEnumConverter
+		// (handled inline above as a plain type substitution, no wrapper needed).
+		// A handler may return an empty Result.Code when the wrapper type is
+		// emitted centrally elsewhere (e.g. the polymorphic TBGEncounterDBPoly
+		// emitted by a ClassPostProcessor) — in that case only swap the type.
 		if jsonConverter != "" && jsonConverter != "StringEnumConverter" {
 			if fh, ok := jsonconv.LookupField(jsonConverter); ok {
 				// Wrappers cannot be defined as `type X *T` and have methods,
@@ -204,18 +221,20 @@ func (g *StructGenerator) Generate(class *types.ClassInfo) (*GeneratedCode, erro
 			}
 		}
 
-		jsonTag := g.buildJSONTag(jsonName, applyOmit, goType)
+		jsonTag := g.buildJSONTagWithOverride(jsonName, applyOmit, goType, forceInclude, forceOmit)
 		builder.WriteString(fmt.Sprintf("\t%s %s%s\n", fieldName, goType, jsonTag))
 		return nil
 	}
 
 	if err := iteratePublicFields(class, func(field types.FieldInfo) error {
-		return emit(field.Name, field.Type, field.Tags, field.Modifiers, field.DefaultValue, field.JsonConverter)
+		return emit(field.Name, field.Type, field.Tags, field.Modifiers, field.DefaultValue, field.JsonConverter,
+			field.JsonName, field.JsonNullHandling, field.JsonDefaultHandling)
 	}); err != nil {
 		return nil, err
 	}
 	if err := iteratePublicProperties(class, func(prop types.PropertyInfo) error {
-		return emit(prop.Name, prop.Type, prop.Tags, prop.Modifiers, prop.DefaultValue, prop.JsonConverter)
+		return emit(prop.Name, prop.Type, prop.Tags, prop.Modifiers, prop.DefaultValue, prop.JsonConverter,
+			prop.JsonName, prop.JsonNullHandling, prop.JsonDefaultHandling)
 	}); err != nil {
 		return nil, err
 	}
@@ -270,27 +289,36 @@ func (g *StructGenerator) synthesizeStringEnumDefault(csType string, fieldConver
 	return &lit
 }
 
-// buildJSONTag generates a JSON struct tag. If jsonName is empty, it will emit
-// `json:",omitempty"` style tags (no explicit name). If jsonName is non-empty,
-// it will emit `json:"name,omitempty"`. The applyOmit parameter controls whether
-// omitempty/omitzero flags are included; when false, only the explicit name (if any)
-// is emitted. This prevents non-nullable reference types from being omitted.
+// buildJSONTagWithOverride generates a JSON struct tag. jsonName is the explicit
+// wire name (empty == use Go default); applyOmit gates the global omitempty/omitzero
+// flags for this field (false on non-nullable reference types). goType is consulted
+// for H2: encoding/json's omitempty is a no-op on non-pointer struct types (MxTime,
+// time.Duration, Vector*, ...), so omitempty there is promoted to omitzero.
 //
-// goType is consulted only for H2: encoding/json's omitempty is a no-op on
-// non-pointer struct types (MxTime, time.Duration, Vector*, ...), so when the
-// caller asked for omitempty on such a type we substitute omitzero, which honors
-// IsZero or reflect.Value.IsZero (Go 1.24+).
-func (g *StructGenerator) buildJSONTag(jsonName string, applyOmit bool, goType string) string {
-	if jsonName == "" && (!applyOmit || (!g.omitEmpty && !g.omitZero)) {
-		return "" // No JSON tags needed
+// forceInclude / forceOmit are per-field overrides from [JsonProperty(NullValueHandling=...)]
+// / [JsonProperty(DefaultValueHandling=...)]. Include drops all omit flags (name only);
+// Ignore upgrades the tag to include an omit flag even when the global flags are off.
+func (g *StructGenerator) buildJSONTagWithOverride(jsonName string, applyOmit bool, goType string,
+	forceInclude, forceOmit bool) string {
+	if forceInclude {
+		return buildExplicitJSONTag(jsonName, nil)
 	}
 
 	wantEmpty := applyOmit && g.omitEmpty
 	wantZero := applyOmit && g.omitZero
+	// Per-field upgrade: at least one omit flag must be present. Prefer whatever
+	// the global flags chose; if both are off, default to omitempty (which the
+	// value-type promotion below converts to omitzero where appropriate).
+	if forceOmit && !wantEmpty && !wantZero {
+		wantEmpty = true
+	}
 	if wantEmpty && !wantZero && isOmitEmptyNoOpType(goType) {
 		// Promote: omitempty is silently useless here, omitzero does the job.
 		wantEmpty = false
 		wantZero = true
+	}
+	if jsonName == "" && !wantEmpty && !wantZero {
+		return ""
 	}
 	var flags []string
 	if wantEmpty {
@@ -299,7 +327,6 @@ func (g *StructGenerator) buildJSONTag(jsonName string, applyOmit bool, goType s
 	if wantZero {
 		flags = append(flags, "omitzero")
 	}
-
 	return buildExplicitJSONTag(jsonName, flags)
 }
 

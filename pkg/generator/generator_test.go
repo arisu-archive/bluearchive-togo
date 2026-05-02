@@ -1407,3 +1407,224 @@ func TestDefaultValue_UnparseableLiteralReturnsError(t *testing.T) {
 		t.Errorf("expected error for unsupported DefaultValue literal")
 	}
 }
+// TestJsonPropertyArgs verifies that named args of [JsonProperty(...)] are
+// honored end-to-end:
+//   - PropertyName (positional + named) overrides the json tag wire name
+//   - NullValueHandling.Ignore / DefaultValueHandling.Ignore upgrade omit flags
+//   - NullValueHandling.Include / DefaultValueHandling.Include strip omit flags
+//     and the [DefaultValue] wrapper
+func TestJsonPropertyArgs(t *testing.T) {
+	cases := []struct {
+		name           string
+		omitEmpty      bool
+		omitZero       bool
+		field          types.FieldInfo
+		wantContains   []string
+		wantNotContain []string
+	}{
+		{
+			name:      "positional ctor name",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				JsonName: strPtr("wire"),
+			},
+			wantContains: []string{"FieldA int32 `json:\"wire\"`"},
+		},
+		{
+			name:      "PropertyName named arg",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				JsonName: strPtr("wire"),
+			},
+			wantContains: []string{"FieldA int32 `json:\"wire\"`"},
+		},
+		{
+			name:      "PropertyName overrides private+JsonProperty lowerCamel",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "fieldA", Type: "int", Modifiers: []string{"private"},
+				Tags:     []string{"JsonProperty"},
+				JsonName: strPtr("wire"),
+			},
+			wantContains: []string{"FieldA int32 `json:\"wire\"`"},
+			// must not fall back to lowerCamel of the C# identifier
+			wantNotContain: []string{"\"fieldA\""},
+		},
+		{
+			name:      "NullValueHandling.Ignore upgrades tag with global flags off",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				JsonNullHandling: "Ignore",
+			},
+			wantContains: []string{"FieldA int32 `json:\",omitempty\"`"},
+		},
+		{
+			name:      "NullValueHandling.Include strips tag even with --omit-empty",
+			omitEmpty: true,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				JsonNullHandling: "Include",
+			},
+			wantContains:   []string{"FieldA int32\n"},
+			wantNotContain: []string{"omitempty", "omitzero"},
+		},
+		{
+			name:      "DefaultValueHandling.Ignore on plain field emits omitempty",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				JsonDefaultHandling: "Ignore",
+			},
+			wantContains: []string{"FieldA int32 `json:\",omitempty\"`"},
+		},
+		{
+			name:      "DefaultValueHandling.IgnoreAndPopulate triggers force-omit",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				JsonDefaultHandling: "IgnoreAndPopulate",
+			},
+			wantContains: []string{"FieldA int32 `json:\",omitempty\"`"},
+		},
+		{
+			name:      "DefaultValueHandling.Include drops the [DefaultValue] wrapper",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				DefaultValue:        defaultPtr("-1"),
+				JsonDefaultHandling: "Include",
+			},
+			// Plain int32 field, no wrapper, no omit flags.
+			wantContains:   []string{"FieldA int32\n"},
+			wantNotContain: []string{"omitzero", "wrapper", "Person_FieldA", "IsZero"},
+		},
+		{
+			name:      "PropertyName + NullValueHandling.Ignore + DefaultValue still wraps",
+			omitEmpty: false,
+			omitZero:  false,
+			field: types.FieldInfo{
+				Name: "FieldA", Type: "int", Modifiers: []string{"public"},
+				DefaultValue:     defaultPtr("-1"),
+				JsonName:         strPtr("wire"),
+				JsonNullHandling: "Ignore",
+			},
+			// Wrapper still emitted (NullValueHandling does not include — only the
+			// DefaultValueHandling=Include path drops the wrapper). Tag uses wire name.
+			wantContains: []string{"`json:\"wire,omitzero\"`"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mapper := createTestMapper()
+			gen := NewStructGenerator(mapper, tc.omitEmpty, tc.omitZero)
+			class := &types.ClassInfo{
+				Name: "Person", Namespace: "Test",
+				Fields: []types.FieldInfo{tc.field},
+			}
+			result, err := gen.Generate(class)
+			if err != nil {
+				t.Fatalf("Generate error = %v", err)
+			}
+			for _, want := range tc.wantContains {
+				if !strings.Contains(result.Code, want) {
+					t.Errorf("expected substring %q\nGot:\n%s", want, result.Code)
+				}
+			}
+			for _, notWant := range tc.wantNotContain {
+				if strings.Contains(result.Code, notWant) {
+					t.Errorf("did not expect substring %q\nGot:\n%s", notWant, result.Code)
+				}
+			}
+		})
+	}
+}
+
+// TestParser_JsonPropertyNamedArgs exercises the parser end of the pipeline:
+// real C# source goes in, the generated Go struct must show the override applied.
+func TestParser_JsonPropertyNamedArgs(t *testing.T) {
+	cs := `
+using Newtonsoft.Json;
+using System.ComponentModel;
+
+namespace Test {
+    public class Example {
+        [JsonProperty("wire1")]
+        public int FieldA;
+
+        [JsonProperty(PropertyName = "wire2")]
+        public int FieldB;
+
+        [JsonProperty("wire3", Order = 1)]
+        public int FieldC;
+
+        [JsonProperty(PropertyName = "wire4")]
+        private int fieldD;
+
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int FieldE;
+
+        [JsonProperty(DefaultValueHandling = DefaultValueHandling.Include)]
+        [DefaultValue(-1)]
+        public int FieldF;
+    }
+}
+`
+	tmpDir := t.TempDir()
+	csPath := filepath.Join(tmpDir, "example.cs")
+	if err := os.WriteFile(csPath, []byte(cs), 0o600); err != nil {
+		t.Fatalf("write temp cs: %v", err)
+	}
+	p := parser.NewParser()
+	classes, err := p.ParseFile(context.Background(), csPath)
+	if err != nil {
+		t.Fatalf("ParseFile error = %v", err)
+	}
+	if len(classes) != 1 {
+		t.Fatalf("expected 1 class, got %d", len(classes))
+	}
+	mapper := createTestMapper()
+	gen := NewGenerator(mapper, "test")
+	result, err := gen.GenerateFile(classes[0])
+	if err != nil {
+		t.Fatalf("GenerateFile error = %v", err)
+	}
+	wantContains := []string{
+		"FieldA int32 `json:\"wire1\"`",
+		"FieldB int32 `json:\"wire2\"`",
+		"FieldC int32 `json:\"wire3\"`",
+		"FieldD int32 `json:\"wire4\"`",
+		"FieldE int32 `json:\",omitempty\"`",
+		// Include drops the wrapper; plain int32 with no flags.
+		"FieldF int32\n",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result)
+		}
+	}
+	wantNot := []string{
+		// Include must not produce a wrapper type.
+		"Example_FieldF",
+		// PropertyName must override the lowerCamel fallback.
+		"\"fieldD\"",
+	}
+	for _, w := range wantNot {
+		if strings.Contains(result, w) {
+			t.Errorf("did not expect substring %q\nGot:\n%s", w, result)
+		}
+	}
+}
+
+func strPtr(s string) *string { return &s }

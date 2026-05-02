@@ -32,6 +32,11 @@ type FieldInfo struct {
 	Modifiers     []string
 	DefaultValue  *string // raw C# literal from [DefaultValue(...)]; nil if absent
 	JsonConverter string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
+
+	// From [JsonProperty(...)] named args. Empty == not specified.
+	JsonName            *string // PropertyName or positional ctor string; nil if absent
+	JsonNullHandling    string  // "", "Include", "Ignore"
+	JsonDefaultHandling string  // "", "Include", "Ignore", "Populate", "IgnoreAndPopulate"
 }
 
 type EnumValue struct {
@@ -48,6 +53,11 @@ type PropertyInfo struct {
 	HasSetter     bool
 	DefaultValue  *string // raw C# literal from [DefaultValue(...)]; nil if absent
 	JsonConverter string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
+
+	// From [JsonProperty(...)] named args. Empty == not specified.
+	JsonName            *string // PropertyName or positional ctor string; nil if absent
+	JsonNullHandling    string  // "", "Include", "Ignore"
+	JsonDefaultHandling string  // "", "Include", "Ignore", "Populate", "IgnoreAndPopulate"
 }
 
 type MethodInfo struct {
