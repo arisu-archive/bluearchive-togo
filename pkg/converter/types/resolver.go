@@ -14,6 +14,14 @@ type Resolver struct {
 	logger            *logrus.Logger
 }
 
+// ClassDependencyHook is consulted during cross-reference discovery to pull
+// in classes that are not reachable via outgoing type references — most
+// commonly subclasses of an abstract base whose JsonConverter handler emits a
+// polymorphic wrapper. Returns FQN keys ("Namespace.Name", or ".Name" for the
+// global namespace) to add to the reachability queue. nil-safe; ignored when
+// unset. Set from pkg/converter/jsonconv at init time to avoid an import cycle.
+var ClassDependencyHook func(class *ClassInfo, registry *Registry) []string
+
 // NewResolver creates a new type resolver
 func NewResolver(registry *Registry, namespaceMappings map[string]string, logger *logrus.Logger) *Resolver {
 	return &Resolver{
@@ -95,6 +103,11 @@ func (r *Resolver) discoverCrossReferences(classes []*ClassInfo) []*ClassInfo {
 
 		// Collect all type references from this class
 		referencedTypes := r.collectReferencedTypes(current)
+
+		// Per-converter dependency expansion (e.g. polymorphic wrapper subclasses).
+		if ClassDependencyHook != nil {
+			referencedTypes = append(referencedTypes, ClassDependencyHook(current, r.registry)...)
+		}
 
 		// For each referenced type, check if it should be added
 		for _, typeName := range referencedTypes {
