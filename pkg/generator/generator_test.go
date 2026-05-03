@@ -1627,4 +1627,44 @@ namespace Test {
 	}
 }
 
+
+func TestKillLogCollection_CustomConverter(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewGenerator(mapper, "test")
+
+	class := &types.ClassInfo{
+		Name:          "KillLogCollection",
+		Namespace:     "MX.Logic.Battles.Summary",
+		BaseTypes:     []string{"Collection<KillLog>"},
+		JsonConverter: "KillLogCollectionConverter",
+	}
+
+	code, err := gen.GenerateFile(class)
+	if err != nil {
+		t.Fatalf("GenerateFile() error = %v", err)
+	}
+
+	wantContains := []string{
+		"type KillLogCollection []*KillLog",
+		"func (c KillLogCollection) MarshalJSON() ([]byte, error) {",
+		"m := make(map[string]int32, len(c))",
+		"m[strconv.Itoa(int(k.EntityId.UniqueId))] = k.Frame",
+		"func (c *KillLogCollection) UnmarshalJSON(data []byte) error {",
+		"out = append(out, &KillLog{Frame: v, EntityId: &EntityId{UniqueId: int32(id)}})",
+		"\"encoding/json\"",
+		"\"fmt\"",
+		"\"strconv\"",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, code)
+		}
+	}
+
+	// Must NOT fall through to CollectionGenerator (which would emit a plain alias).
+	if strings.Contains(code, "type KillLogCollection = ") {
+		t.Errorf("converter handler should preempt collection emission, got:\n%s", code)
+	}
+}
+
 func strPtr(s string) *string { return &s }
