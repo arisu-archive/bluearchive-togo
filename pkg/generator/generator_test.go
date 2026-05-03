@@ -1742,4 +1742,73 @@ func TestVectorConverter_Vector2And4(t *testing.T) {
 	}
 }
 
+func TestJsonStringConverter_FieldLevel(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewStructGenerator(mapper, false, false)
+
+	// Use a primitive-mapped type so the test does not depend on the
+	// Dictionary→OrderedMap mapper convention.
+	class := &types.ClassInfo{
+		Name:      "Outer",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "Payload", Type: "long", Modifiers: []string{"public"}, JsonConverter: "JsonStringConverter"},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	wantContains := []string{
+		"Payload OuterPayloadStr",
+		"type OuterPayloadStr int64",
+		"inner, err := json.Marshal((*int64)(&v))",
+		"out, err := json.Marshal(string(inner))",
+		"json.Unmarshal([]byte(s), (*int64)(v))",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
+func TestJsonStringConverter_PointerFieldRestoresPointer(t *testing.T) {
+	registry := types.NewRegistry()
+	registry.Register(&types.ClassInfo{
+		Name: "Inner", Namespace: "Test",
+		Properties: []types.PropertyInfo{
+			{Name: "X", Type: "int", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+		},
+	})
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewStructGenerator(mapper, false, false)
+
+	class := &types.ClassInfo{
+		Name:      "Outer",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "Ref", Type: "Inner", Modifiers: []string{"public"}, JsonConverter: "JsonStringConverter"},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	// Reference type maps to *Inner; wrapper alias must operate on the value
+	// type and the field should be *wrapper to keep nullability.
+	wantContains := []string{
+		"Ref *OuterRefStr",
+		"type OuterRefStr Inner",
+		"inner, err := json.Marshal((*Inner)(&v))",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
 func strPtr(s string) *string { return &s }
