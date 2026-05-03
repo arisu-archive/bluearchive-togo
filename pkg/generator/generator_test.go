@@ -1667,4 +1667,79 @@ func TestKillLogCollection_CustomConverter(t *testing.T) {
 	}
 }
 
+func TestVectorConverter_FieldLevel(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewStructGenerator(mapper, false, false)
+
+	class := &types.ClassInfo{
+		Name:      "HexaTileMapCommand",
+		Namespace: "MX.Campaign",
+		Fields: []types.FieldInfo{
+			{Name: "Rotate", Type: "Vector3", Modifiers: []string{"public"}, JsonConverter: "VectorConverter"},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	wantContains := []string{
+		"Rotate HexaTileMapCommandRotateVec",
+		"type HexaTileMapCommandRotateVec Vector3",
+		"func (v HexaTileMapCommandRotateVec) MarshalJSON() ([]byte, error) {",
+		"out, err := json.Marshal([3]float32{v.X, v.Y, v.Z})",
+		"func (v *HexaTileMapCommandRotateVec) UnmarshalJSON(data []byte) error {",
+		"var a [3]float32",
+		"v.X = a[0]",
+		"v.Y = a[1]",
+		"v.Z = a[2]",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+
+	wantImports := map[string]bool{"encoding/json": false, "fmt": false}
+	for _, imp := range result.Imports {
+		if _, ok := wantImports[imp]; ok {
+			wantImports[imp] = true
+		}
+	}
+	for imp, seen := range wantImports {
+		if !seen {
+			t.Errorf("expected import %q in imports %v", imp, result.Imports)
+		}
+	}
+}
+
+func TestVectorConverter_Vector2And4(t *testing.T) {
+	mapper := createTestMapper()
+	gen := NewStructGenerator(mapper, false, false)
+
+	class := &types.ClassInfo{
+		Name:      "Holder",
+		Namespace: "Test",
+		Fields: []types.FieldInfo{
+			{Name: "P", Type: "Vector2", Modifiers: []string{"public"}, JsonConverter: "VectorConverter"},
+			{Name: "Q", Type: "Vector4", Modifiers: []string{"public"}, JsonConverter: "VectorConverter"},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	wantContains := []string{
+		"out, err := json.Marshal([2]float32{v.X, v.Y})",
+		"out, err := json.Marshal([4]float32{v.X, v.Y, v.Z, v.W})",
+		"type HolderPVec Vector2",
+		"type HolderQVec Vector4",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(result.Code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, result.Code)
+		}
+	}
+}
+
 func strPtr(s string) *string { return &s }
