@@ -1811,4 +1811,115 @@ func TestJsonStringConverter_PointerFieldRestoresPointer(t *testing.T) {
 	}
 }
 
+func TestTBGEncounterDB_PreProcessor_RewritesRwd(t *testing.T) {
+	registry := types.NewRegistry()
+	base := &types.ClassInfo{
+		Name:          "TBGEncounterDB",
+		Namespace:     "MX.TableBoard",
+		IsAbstract:    true,
+		JsonConverter: "TBGEncounterDBConverter",
+		Properties: []types.PropertyInfo{
+			{Name: "RewardUniqueIdByIndex", Type: "Dictionary<int, long>", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+			{Name: "EncounterId", Type: "long", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+		},
+	}
+	registry.Register(base)
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewGenerator(mapper, "test")
+
+	code, err := gen.GenerateFile(base)
+	if err != nil {
+		t.Fatalf("GenerateFile() error = %v", err)
+	}
+
+	// rwd field must be rewritten to a JsonStringConverter wrapper. The mapper
+	// resolves Dictionary<int, long> → *mapx.OrderedMap[int32, int64]; the
+	// wrapper aliases the value type and the field carries the pointer.
+	wantContains := []string{
+		"RewardUniqueIdByIndex *TBGEncounterDBRewardUniqueIdByIndexStr",
+		"type TBGEncounterDBRewardUniqueIdByIndexStr mapx.OrderedMap[int32, int64]",
+		"out, err := json.Marshal(string(inner))",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, code)
+		}
+	}
+}
+
+func TestTBGEncounterDB_PostProcessor_EmitsPolyWrapper(t *testing.T) {
+	registry := types.NewRegistry()
+	registry.Register(&types.ClassInfo{
+		Name: "TBGEncounterDB", Namespace: "MX.TableBoard",
+		IsAbstract: true, JsonConverter: "TBGEncounterDBConverter",
+		Properties: []types.PropertyInfo{
+			{Name: "EncounterId", Type: "long", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+		},
+	})
+	for _, sub := range []string{"TBGBattleEncounterDB", "TBGRandomEncounterDB", "TBGFacilityEncounterDB", "TBGTreasureBoxEncounterDB"} {
+		registry.Register(&types.ClassInfo{
+			Name: sub, Namespace: "MX.TableBoard",
+			BaseTypes: []string{"TBGEncounterDB"},
+			Properties: []types.PropertyInfo{
+				{Name: "Stage", Type: "int", Modifiers: []string{"public"}, HasGetter: true, HasSetter: true},
+			},
+		})
+	}
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewGenerator(mapper, "test")
+
+	base, _ := registry.Lookup("MX.TableBoard.TBGEncounterDB")
+	code, err := gen.GenerateFile(base)
+	if err != nil {
+		t.Fatalf("GenerateFile() error = %v", err)
+	}
+
+	wantContains := []string{
+		"type TBGEncounterDBPoly struct {",
+		"Battle *TBGBattleEncounterDB",
+		"Random *TBGRandomEncounterDB",
+		"Facility *TBGFacilityEncounterDB",
+		"TreasureBox *TBGTreasureBoxEncounterDB",
+		"func (p TBGEncounterDBPoly) MarshalJSON() ([]byte, error) {",
+		"func (p *TBGEncounterDBPoly) UnmarshalJSON(data []byte) error {",
+		"case 1, 2:", // EnemyBoss + EnemyMinion → Battle
+		"case 3:",
+		"case 4:",
+		"case 5:",
+	}
+	for _, w := range wantContains {
+		if !strings.Contains(code, w) {
+			t.Errorf("expected substring %q\nGot:\n%s", w, code)
+		}
+	}
+}
+
+func TestTBGEncounterDB_FieldHandler_AbstractFieldRescued(t *testing.T) {
+	registry := types.NewRegistry()
+	registry.Register(&types.ClassInfo{
+		Name: "TBGEncounterDB", Namespace: "MX.TableBoard",
+		IsAbstract: true, JsonConverter: "TBGEncounterDBConverter",
+	})
+	mapper := types.NewMapper(registry, nil, nil)
+	gen := NewStructGenerator(mapper, false, false)
+
+	class := &types.ClassInfo{
+		Name:      "Holder",
+		Namespace: "MX.TableBoard",
+		Fields: []types.FieldInfo{
+			{
+				Name: "EncounterDB", Type: "TBGEncounterDB", Modifiers: []string{"public"},
+				JsonConverter: "TBGEncounterDBConverter",
+			},
+		},
+	}
+	result, err := gen.Generate(class)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+
+	if !strings.Contains(result.Code, "EncounterDB TBGEncounterDBPoly") {
+		t.Errorf("expected abstract field rescued to TBGEncounterDBPoly, got:\n%s", result.Code)
+	}
+}
 func strPtr(s string) *string { return &s }
