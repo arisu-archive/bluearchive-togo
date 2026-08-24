@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/backend"
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
 	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator/python"
 	"github.com/arisu-archive/bluearchive-togo/pkg/parser"
 	"github.com/arisu-archive/bluearchive-togo/pkg/writer"
 	"github.com/sirupsen/logrus"
@@ -24,7 +27,13 @@ type Converter struct {
 	importAliases     map[string]string // import path -> alias
 	omitEmpty         bool
 	omitZero          bool
+	targets           []Target
 	logger            *logrus.Logger
+}
+
+type generationJob struct {
+	backend backend.Backend
+	classes []*types.ClassInfo
 }
 
 // NewConverter creates a new Converter
@@ -34,6 +43,7 @@ func NewConverter(inputPath, outputDir string, opts ...Option) *Converter {
 		outputDir:         outputDir,
 		namespaceMappings: make(map[string]string),
 		importAliases:     make(map[string]string),
+		targets:           []Target{TargetGo},
 		logger:            logrus.New(),
 	}
 
@@ -61,22 +71,78 @@ func (c *Converter) Convert(ctx context.Context) error {
 
 	c.logger.Infof("Parsed %d classes", len(registry.GetAllClasses()))
 
-	// Step 3: Filter and resolve classes
-	resolver := types.NewResolver(registry, c.namespaceMappings, c.logger)
-	classesToConvert, err := resolver.ResolveClasses(c.namespaceFilter)
+	// Step 3: Resolve a target-appropriate class set and configure each backend.
+	jobs, err := c.buildGenerationJobs(registry)
 	if err != nil {
-		return fmt.Errorf("class resolution failed: %w", err)
+		return fmt.Errorf("backend setup failed: %w", err)
 	}
 
-	c.logger.Infof("Selected %d classes for conversion", len(classesToConvert))
-
-	// Step 4: Generate Go code
-	if err := c.generateCode(classesToConvert, registry); err != nil {
+	// Step 4: Generate every selected backend before writing the validated batch.
+	artifacts, err := c.generateArtifacts(registry, jobs)
+	if err != nil {
 		return fmt.Errorf("code generation failed: %w", err)
 	}
+	if err := writer.NewWriter(c.outputDir).WriteArtifacts(artifacts); err != nil {
+		return fmt.Errorf("artifact writing failed: %w", err)
+	}
 
-	c.logger.Infof("Successfully converted %d classes to %s", len(classesToConvert), c.outputDir)
+	c.logger.Infof("Successfully generated %d artifacts for %d targets in %s", len(artifacts), len(jobs), c.outputDir)
 	return nil
+}
+
+func (c *Converter) buildGenerationJobs(registry *types.Registry) ([]generationJob, error) {
+	result := make([]generationJob, 0, len(c.targets))
+	for _, target := range c.targets {
+		var targetBackend backend.Backend
+		var resolutionMappings map[string]string
+		switch target {
+		case TargetGo:
+			packageName := c.derivePackageName()
+			c.logger.Infof("Using Go package name: %s", packageName)
+			targetBackend = backend.NewGo(backend.GoConfig{
+				PackageName:       packageName,
+				NamespaceMappings: c.namespaceMappings,
+				ImportAliases:     c.importAliases,
+				OmitEmpty:         c.omitEmpty,
+				OmitZero:          c.omitZero,
+			})
+			resolutionMappings = c.namespaceMappings
+		case TargetPython:
+			targetBackend = python.New()
+		default:
+			return nil, fmt.Errorf("unknown target %q", target)
+		}
+
+		resolver := types.NewResolver(registry, resolutionMappings, c.logger)
+		classes, err := resolver.ResolveClasses(c.namespaceFilter)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s classes: %w", target, err)
+		}
+		c.logger.Infof("Selected %d classes for %s output", len(classes), target)
+		result = append(result, generationJob{backend: targetBackend, classes: classes})
+	}
+	return result, nil
+}
+
+func (c *Converter) generateArtifacts(
+	registry *types.Registry,
+	jobs []generationJob,
+) ([]backend.Artifact, error) {
+	multiple := len(jobs) > 1
+	var result []backend.Artifact
+	for _, job := range jobs {
+		generated, err := job.backend.Generate(job.classes, registry)
+		if err != nil {
+			return nil, fmt.Errorf("generate %s artifacts: %w", job.backend.Name(), err)
+		}
+		for _, artifact := range generated {
+			if multiple {
+				artifact.Path = path.Join(job.backend.Name(), artifact.Path)
+			}
+			result = append(result, artifact)
+		}
+	}
+	return result, nil
 }
 
 // validateInputs validates converter configuration
@@ -84,6 +150,18 @@ func (c *Converter) validateInputs() error {
 	// Check input exists
 	if _, err := os.Stat(c.inputPath); err != nil {
 		return fmt.Errorf("input file/directory does not exist: %s", c.inputPath)
+	}
+
+	if len(c.targets) == 0 {
+		return fmt.Errorf("at least one output target is required")
+	}
+	for _, target := range c.targets {
+		if target != TargetGo && target != TargetPython {
+			return fmt.Errorf("unknown target %q", target)
+		}
+		if target == TargetGo && strings.TrimSpace(c.modulePath) == "" {
+			return fmt.Errorf("module path is required for Go output")
+		}
 	}
 
 	// Validate namespace mappings format
@@ -163,70 +241,8 @@ func (c *Converter) parseFiles(ctx context.Context, registry *types.Registry) er
 	return nil
 }
 
-// generateCode generates Go code for all classes
-func (c *Converter) generateCode(classes []*types.ClassInfo, registry *types.Registry) error {
-	// Create type mapper
-	mapper := types.NewMapper(registry, c.namespaceMappings, c.importAliases)
-
-	// Derive package name
-	packageName := c.derivePackageName(classes)
-	c.logger.Infof("Using package name: %s", packageName)
-
-	// Create generator
-	gen := generator.NewGenerator(mapper, packageName, generator.WithOmitEmpty(c.omitEmpty), generator.WithOmitZero(c.omitZero))
-
-	// Create writer
-	w := writer.NewWriter(c.outputDir)
-
-	// Ensure output directory exists
-	if err := w.EnsureOutputDir(); err != nil {
-		return err
-	}
-
-	// Generate Unity types file (Vector2, Vector3, etc.)
-	unityTypesContent := generator.GetUnityTypesFile(packageName)
-	if err := w.WriteFile("unity_types.go", unityTypesContent); err != nil {
-		return fmt.Errorf("failed to write unity_types.go: %w", err)
-	}
-	c.logger.Debugf("Generated unity_types.go")
-
-	// Generate MX types file (MxTime, etc.)
-	mxTypesContent := generator.GetMxTypesFile(packageName)
-	if err := w.WriteFile("mx_types.go", mxTypesContent); err != nil {
-		return fmt.Errorf("failed to write mx_types.go: %w", err)
-	}
-	c.logger.Debugf("Generated mx_types.go")
-
-	// Generate code for each class
-	for _, class := range classes {
-		c.logger.Debugf("Generating code for class: %s", class.Name)
-
-		// Generate file content
-		content, err := gen.GenerateFile(class)
-		if err != nil {
-			return fmt.Errorf("failed to generate code for %s: %w", class.Name, err)
-		}
-
-		// Skip writing if the generated content is empty (e.g., empty interfaces, classes with no serializable members)
-		if strings.TrimSpace(content) == "" {
-			c.logger.Debugf("Skipping empty type: %s", class.Name)
-			continue
-		}
-
-		// Write to file
-		filename := class.Name + ".go"
-		if err := w.WriteFile(filename, content); err != nil {
-			return fmt.Errorf("failed to write file for %s: %w", class.Name, err)
-		}
-
-		c.logger.Debugf("Generated file: %s", filename)
-	}
-
-	return nil
-}
-
 // derivePackageName derives the Go package name
-func (c *Converter) derivePackageName(classes []*types.ClassInfo) string {
+func (c *Converter) derivePackageName() string {
 	// Always use the output directory name as the package name
 	return generator.DerivePackageName("", c.outputDir)
 }

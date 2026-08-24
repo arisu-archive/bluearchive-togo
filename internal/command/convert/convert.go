@@ -15,6 +15,7 @@ type convertCmd struct {
 	modulePath        string
 	namespace         string
 	namespaceMappings []string // Format: "Namespace=import/path"
+	targets           []string
 	omitEmpty         bool
 	omitZero          bool
 }
@@ -23,8 +24,8 @@ func NewConvertCmd() *cobra.Command {
 	c := &convertCmd{}
 	cmd := &cobra.Command{
 		Use:   "convert",
-		Short: "Convert decompiled code into Go code.",
-		Long:  `Convert decompiled code into Go code using tree-sitter.`,
+		Short: "Convert decompiled C# models into Go and Python source code.",
+		Long:  `Convert decompiled C# models into Go and Python source code using tree-sitter.`,
 		RunE:  command.RunE("convert", c.execute),
 	}
 
@@ -40,10 +41,8 @@ func NewConvertCmd() *cobra.Command {
 	if err := cmd.MarkFlagRequired("namespace"); err != nil {
 		panic(fmt.Errorf("failed to mark namespace flag as required: %w", err))
 	}
-	cmd.Flags().StringVarP(&c.modulePath, "module", "m", "", "Go module base path for generating import paths (required)")
-	if err := cmd.MarkFlagRequired("module"); err != nil {
-		panic(fmt.Errorf("failed to mark module flag as required: %w", err))
-	}
+	cmd.Flags().StringVarP(&c.modulePath, "module", "m", "", "Go module base path (required when target go is selected)")
+	cmd.Flags().StringSliceVar(&c.targets, "target", nil, "Output target: go or python (optional, repeatable; default go)")
 	cmd.Flags().BoolVar(&c.omitEmpty, "omit-empty", false, "Add omitempty tags to all struct fields")
 	cmd.Flags().BoolVar(&c.omitZero, "omit-zero", false, "Add omitzero tags to all struct fields")
 	cmd.Flags().StringSliceVar(&c.namespaceMappings, "map", nil, "Namespace mappings in format 'Namespace=importPath' or 'Namespace=alias:importPath' (optional, can be repeated)")
@@ -51,6 +50,11 @@ func NewConvertCmd() *cobra.Command {
 }
 
 func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
+	targets, err := c.validate()
+	if err != nil {
+		return err
+	}
+
 	logger := command.GetLogger(cmd.Context())
 	logger.Infof("Starting conversion: input=%s, output=%s, module=%s, namespace=%s",
 		c.input, c.output, c.modulePath, c.namespace)
@@ -90,10 +94,24 @@ func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
 		converter.WithNamespaceMappings(mappings),
 		converter.WithImportAliases(aliases),
 		converter.WithOmitEmpty(c.omitEmpty),
-		converter.WithOmitZero(c.omitZero))
+		converter.WithOmitZero(c.omitZero),
+		converter.WithTargets(targets...))
 	if err := conv.Convert(cmd.Context()); err != nil {
 		return fmt.Errorf("conversion failed: %w", err)
 	}
 
 	return nil
+}
+
+func (c *convertCmd) validate() ([]converter.Target, error) {
+	targets, err := converter.ParseTargets(c.targets)
+	if err != nil {
+		return nil, err
+	}
+	for _, target := range targets {
+		if target == converter.TargetGo && strings.TrimSpace(c.modulePath) == "" {
+			return nil, fmt.Errorf("--module is required when target go is selected")
+		}
+	}
+	return targets, nil
 }

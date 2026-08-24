@@ -1,9 +1,63 @@
 package converter
 
-import "github.com/sirupsen/logrus"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/sirupsen/logrus"
+)
+
+// Target identifies a supported code-generation target.
+type Target string
+
+const (
+	// TargetGo generates Go code.
+	TargetGo Target = "go"
+	// TargetPython generates Python code.
+	TargetPython Target = "python"
+)
+
+// ParseTargets normalizes and validates requested generation targets.
+func ParseTargets(values []string) ([]Target, error) {
+	if len(values) == 0 {
+		return []Target{TargetGo}, nil
+	}
+
+	seen := make(map[Target]bool)
+	result := make([]Target, 0, 2)
+	for _, value := range values {
+		for _, raw := range strings.Split(value, ",") {
+			name := Target(strings.ToLower(strings.TrimSpace(raw)))
+			if name != TargetGo && name != TargetPython {
+				return nil, fmt.Errorf("unknown target %q", raw)
+			}
+			if !seen[name] {
+				seen[name] = true
+				result = append(result, name)
+			}
+		}
+	}
+
+	return result, nil
+}
 
 // Option is a functional option for configuring the Converter
 type Option func(*Converter)
+
+// WithTargets sets the requested generation targets.
+func WithTargets(targets ...Target) Option {
+	return func(c *Converter) {
+		seen := make(map[Target]bool, len(targets))
+		c.targets = make([]Target, 0, len(targets))
+		for _, target := range targets {
+			if seen[target] {
+				continue
+			}
+			seen[target] = true
+			c.targets = append(c.targets, target)
+		}
+	}
+}
 
 // WithLogger sets the logger
 func WithLogger(logger *logrus.Logger) Option {
