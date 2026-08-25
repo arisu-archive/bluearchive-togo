@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/arisu-archive/bluearchive-togo/pkg/converter/backend"
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
 )
 
 const accountCSharp = `
@@ -25,16 +25,16 @@ namespace MX.NetworkProtocol
     }
 }`
 
-type fakeBackend struct {
+type fakeGenerator struct {
 	name           string
-	artifacts      []backend.Artifact
+	artifacts      []generator.Artifact
 	classExtension string
 	err            error
 }
 
-func (f fakeBackend) Name() string { return f.name }
+func (f fakeGenerator) Name() string { return f.name }
 
-func (f fakeBackend) Generate(classes []*types.ClassInfo, _ *types.Registry) ([]backend.Artifact, error) {
+func (f fakeGenerator) Generate(schema *types.Schema) ([]generator.Artifact, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -42,11 +42,11 @@ func (f fakeBackend) Generate(classes []*types.ClassInfo, _ *types.Registry) ([]
 		return f.artifacts, nil
 	}
 
-	artifacts := make([]backend.Artifact, 0, len(classes))
-	for _, class := range classes {
-		artifacts = append(artifacts, backend.Artifact{
-			Path:    class.Name + f.classExtension,
-			Content: []byte(class.Name),
+	artifacts := make([]generator.Artifact, 0, len(schema.Declarations))
+	for _, declaration := range schema.Declarations {
+		artifacts = append(artifacts, generator.Artifact{
+			Path:    declaration.Name + f.classExtension,
+			Content: []byte(declaration.Name),
 		})
 	}
 	return artifacts, nil
@@ -56,14 +56,14 @@ func TestGenerateArtifactsPrefixesMultipleTargets(t *testing.T) {
 	t.Parallel()
 
 	c := &Converter{}
-	artifacts, err := c.generateArtifacts(types.NewRegistry(), []generationJob{
+	artifacts, err := c.generateArtifacts([]generationJob{
 		{
-			backend: fakeBackend{name: "go", classExtension: ".go"},
-			classes: []*types.ClassInfo{{Name: "GoClass"}},
+			generator: fakeGenerator{name: "go", classExtension: ".go"},
+			schema:    testSchema(t, "GoClass"),
 		},
 		{
-			backend: fakeBackend{name: "python", classExtension: ".py"},
-			classes: []*types.ClassInfo{{Name: "PythonClass"}},
+			generator: fakeGenerator{name: "python", classExtension: ".py"},
+			schema:    testSchema(t, "PythonClass"),
 		},
 	})
 	if err != nil {
@@ -85,8 +85,8 @@ func TestGenerateArtifactsDoesNotPrefixSingleTarget(t *testing.T) {
 	t.Parallel()
 
 	c := &Converter{}
-	artifacts, err := c.generateArtifacts(types.NewRegistry(), []generationJob{
-		{backend: fakeBackend{name: "go", artifacts: []backend.Artifact{{Path: "A.go", Content: []byte("go")}}}},
+	artifacts, err := c.generateArtifacts([]generationJob{
+		{generator: fakeGenerator{name: "go", artifacts: []generator.Artifact{{Path: "A.go", Content: []byte("go")}}}, schema: testSchema(t, "A")},
 	})
 	if err != nil {
 		t.Fatalf("generate artifacts: %v", err)
@@ -99,13 +99,13 @@ func TestGenerateArtifactsDoesNotPrefixSingleTarget(t *testing.T) {
 	}
 }
 
-func TestGenerateArtifactsReturnsNoArtifactsWhenBackendFails(t *testing.T) {
+func TestGenerateArtifactsReturnsNoArtifactsWhenGeneratorFails(t *testing.T) {
 	t.Parallel()
 
 	c := &Converter{}
-	artifacts, err := c.generateArtifacts(types.NewRegistry(), []generationJob{
-		{backend: fakeBackend{name: "go", artifacts: []backend.Artifact{{Path: "A.go", Content: []byte("go")}}}},
-		{backend: fakeBackend{name: "python", err: errors.New("boom")}},
+	artifacts, err := c.generateArtifacts([]generationJob{
+		{generator: fakeGenerator{name: "go", artifacts: []generator.Artifact{{Path: "A.go", Content: []byte("go")}}}, schema: testSchema(t, "A")},
+		{generator: fakeGenerator{name: "python", err: errors.New("boom")}, schema: testSchema(t, "B")},
 	})
 	if err == nil || err.Error() != "generate python artifacts: boom" {
 		t.Fatalf("error = %v, want generate python artifacts: boom", err)
@@ -127,8 +127,8 @@ func TestValidateInputsRequiresKnownOutputTargets(t *testing.T) {
 	}{
 		{name: "no targets", targets: nil, wantErr: "at least one output target is required"},
 		{name: "unknown target", targets: []Target{"ruby"}, wantErr: "unknown target \"ruby\""},
-		{name: "go without module", targets: []Target{TargetGo}, wantErr: "module path is required for Go output"},
-		{name: "go with whitespace-only module", targets: []Target{TargetGo}, module: " \t\n", wantErr: "module path is required for Go output"},
+		{name: "go without module", targets: []Target{TargetGo}, wantErr: "module path is required for go output"},
+		{name: "go with whitespace-only module", targets: []Target{TargetGo}, module: " \t\n", wantErr: "module path is required for go output"},
 		{name: "python without module", targets: []Target{TargetPython}},
 	}
 
@@ -146,6 +146,35 @@ func TestValidateInputsRequiresKnownOutputTargets(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestSupportedTargetNamesComeFromTargetCatalog(t *testing.T) {
+	t.Parallel()
+
+	want := []string{"go", "python"}
+	got := SupportedTargetNames()
+	if len(got) != len(want) {
+		t.Fatalf("SupportedTargetNames() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("SupportedTargetNames()[%d] = %q, want %q", i, got[i], want[i])
+		}
+		if _, err := ParseTargets([]string{got[i]}); err != nil {
+			t.Errorf("ParseTargets(%q) error = %v", got[i], err)
+		}
+	}
+}
+
+func TestTargetModuleRequirementsComeFromTargetCatalog(t *testing.T) {
+	t.Parallel()
+
+	if !TargetRequiresModulePath(TargetGo) {
+		t.Error("TargetRequiresModulePath(TargetGo) = false, want true")
+	}
+	if TargetRequiresModulePath(TargetPython) {
+		t.Error("TargetRequiresModulePath(TargetPython) = true, want false")
 	}
 }
 
@@ -327,4 +356,21 @@ func readFixtureFile(t *testing.T, filename string) string {
 		t.Fatalf("read %s: %v", filename, err)
 	}
 	return string(content)
+}
+
+func testSchema(t *testing.T, names ...string) *types.Schema {
+	t.Helper()
+	registry := types.NewRegistry()
+	classes := make([]*types.ClassInfo, len(names))
+	for i, name := range names {
+		classes[i] = &types.ClassInfo{Name: name}
+		if err := registry.Register(classes[i]); err != nil {
+			t.Fatalf("Register(%s) error = %v", name, err)
+		}
+	}
+	schema, err := types.BuildSchema(classes, registry)
+	if err != nil {
+		t.Fatalf("BuildSchema() error = %v", err)
+	}
+	return schema
 }

@@ -1,4 +1,4 @@
-package generator
+package golang
 
 // GetUnityTypesFile generates a unity_types.go file with common Unity math types
 func GetUnityTypesFile(packageName string) string {

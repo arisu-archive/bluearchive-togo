@@ -18,12 +18,12 @@ type TypeRef struct {
 
 // Mapper converts C# type and default literals into Python source equivalents.
 type Mapper struct {
-	registry *types.Registry
+	schema *types.Schema
 }
 
-// NewMapper returns a Mapper that resolves custom C# types through registry.
-func NewMapper(registry *types.Registry) *Mapper {
-	return &Mapper{registry: registry}
+// NewMapper returns a Mapper that resolves custom C# types through schema.
+func NewMapper(schema *types.Schema) *Mapper {
+	return &Mapper{schema: schema}
 }
 
 var pythonPrimitiveTypes = map[string]TypeRef{
@@ -60,60 +60,77 @@ var pythonPrimitiveTypes = map[string]TypeRef{
 	"Color":                  {Expr: "Color"},
 }
 
-var genericType = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)<(.+)>$`)
-
-// MapType converts a C# type string into a Python type expression.
+// MapType parses and maps a C# type. Generators should call MapTypeExpr with
+// the expression already normalized by the shared schema.
 func (m *Mapper) MapType(csType, currentNamespace, currentClass string) (TypeRef, error) {
-	csType = strings.TrimSpace(csType)
-	if strings.HasSuffix(csType, "?") {
-		inner, err := m.MapType(strings.TrimSuffix(csType, "?"), currentNamespace, currentClass)
+	expression, err := types.ParseTypeExpr(csType)
+	if err != nil {
+		return TypeRef{}, err
+	}
+	return m.MapTypeExpr(expression, currentNamespace, currentClass)
+}
+
+// MapTypeExpr maps a normalized type expression into a Python type expression.
+func (m *Mapper) MapTypeExpr(
+	expression types.TypeExpr,
+	currentNamespace string,
+	currentClass string,
+) (TypeRef, error) {
+	switch expression.Kind {
+	case types.TypeNullable:
+		if expression.Element == nil {
+			return TypeRef{}, fmt.Errorf("map nullable C# type: missing element")
+		}
+		inner, err := m.MapTypeExpr(*expression.Element, currentNamespace, currentClass)
 		if err != nil {
 			return TypeRef{}, err
 		}
 		inner.Expr += " | None"
 		return inner, nil
-	}
-	if strings.HasSuffix(csType, "[]") {
-		inner, err := m.MapType(strings.TrimSuffix(csType, "[]"), currentNamespace, currentClass)
+	case types.TypeArray:
+		if expression.Element == nil {
+			return TypeRef{}, fmt.Errorf("map array C# type: missing element")
+		}
+		inner, err := m.MapTypeExpr(*expression.Element, currentNamespace, currentClass)
 		if err != nil {
 			return TypeRef{}, err
 		}
 		inner.Expr = "list[" + inner.Expr + "]"
 		return inner, nil
+	case types.TypeNamed:
+		return m.mapNamedType(expression, currentNamespace, currentClass)
+	default:
+		return TypeRef{}, fmt.Errorf("map C# type: invalid expression kind %d", expression.Kind)
 	}
-	if ref, ok := pythonPrimitiveTypes[csType]; ok {
-		return ref, nil
-	}
-	if strings.Contains(csType, "<") {
-		return m.mapGeneric(csType, currentNamespace, currentClass)
-	}
-	class, err := m.registry.LookupByNameWithMappings(csType, currentNamespace, nil)
-	if err != nil {
-		return TypeRef{}, fmt.Errorf("map C# type %q: %w", csType, err)
-	}
-	return TypeRef{Expr: class.Name}, nil
 }
 
-func (m *Mapper) mapGeneric(csType, currentNamespace, currentClass string) (TypeRef, error) {
-	match := genericType.FindStringSubmatch(csType)
-	if len(match) != 3 {
-		return TypeRef{}, fmt.Errorf("parse generic C# type %q", csType)
+func (m *Mapper) mapNamedType(
+	expression types.TypeExpr,
+	currentNamespace string,
+	currentClass string,
+) (TypeRef, error) {
+	name := expression.Name
+	if len(expression.Arguments) == 0 {
+		if ref, ok := pythonPrimitiveTypes[name]; ok {
+			return ref, nil
+		}
+		if m.schema == nil {
+			return TypeRef{}, fmt.Errorf("map C# type %q: schema is nil", name)
+		}
+		definition, err := m.schema.LookupByNameWithMappings(name, currentNamespace, nil)
+		if err != nil {
+			return TypeRef{}, fmt.Errorf("map C# type %q: %w", name, err)
+		}
+		return TypeRef{Expr: definition.Name}, nil
 	}
-
-	name := match[1]
-	args, err := splitGenericArgs(match[2])
-	if err != nil {
-		return TypeRef{}, fmt.Errorf("parse generic C# type %q: %w", csType, err)
-	}
-	if err := validateGenericArity(name, len(args)); err != nil {
+	if err := validateGenericArity(name, len(expression.Arguments)); err != nil {
 		return TypeRef{}, err
 	}
-
-	refs := make([]TypeRef, len(args))
-	for i, arg := range args {
-		ref, err := m.MapType(arg, currentNamespace, currentClass)
+	refs := make([]TypeRef, len(expression.Arguments))
+	for i, argument := range expression.Arguments {
+		ref, err := m.MapTypeExpr(argument, currentNamespace, currentClass)
 		if err != nil {
-			return TypeRef{}, fmt.Errorf("map %s type argument %q: %w", name, arg, err)
+			return TypeRef{}, fmt.Errorf("map %s type argument %d: %w", name, i+1, err)
 		}
 		refs[i] = ref
 	}
@@ -135,42 +152,8 @@ func (m *Mapper) mapGeneric(csType, currentNamespace, currentClass string) (Type
 	case "Tuple", "ValueTuple":
 		return TypeRef{Expr: "tuple[" + joinExprs(refs) + "]", Imports: mergeImports(refs)}, nil
 	default:
-		return m.MapType(name, currentNamespace, currentClass)
+		return m.mapNamedType(types.TypeExpr{Kind: types.TypeNamed, Name: name}, currentNamespace, currentClass)
 	}
-}
-
-func splitGenericArgs(input string) ([]string, error) {
-	args := make([]string, 0, 1)
-	depth := 0
-	start := 0
-	for i, r := range input {
-		switch r {
-		case '<':
-			depth++
-		case '>':
-			depth--
-			if depth < 0 {
-				return nil, fmt.Errorf("unbalanced angle brackets")
-			}
-		case ',':
-			if depth == 0 {
-				arg := strings.TrimSpace(input[start:i])
-				if arg == "" {
-					return nil, fmt.Errorf("empty generic argument")
-				}
-				args = append(args, arg)
-				start = i + 1
-			}
-		}
-	}
-	if depth != 0 {
-		return nil, fmt.Errorf("unbalanced angle brackets")
-	}
-	arg := strings.TrimSpace(input[start:])
-	if arg == "" {
-		return nil, fmt.Errorf("empty generic argument")
-	}
-	return append(args, arg), nil
 }
 
 func validateGenericArity(name string, count int) error {
@@ -219,32 +202,35 @@ func joinExprs(refs []TypeRef) string {
 
 var decimalNumericLiteral = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 
-// MapDefault converts a supported C# default literal into Python source.
+// MapDefault parses and maps a C# default. Generators should call MapLiteral.
 func (m *Mapper) MapDefault(raw string) (string, error) {
-	value := strings.TrimSpace(raw)
-	switch strings.ToLower(value) {
-	case "null":
+	literal, err := types.ParseLiteral(raw)
+	if err != nil {
+		return "", fmt.Errorf("unsupported C# default literal %q: %w", raw, err)
+	}
+	return m.MapLiteral(literal)
+}
+
+// MapLiteral maps a normalized literal into Python source.
+func (m *Mapper) MapLiteral(literal types.Literal) (string, error) {
+	switch literal.Kind {
+	case types.LiteralNull:
 		return "None", nil
-	case "true":
-		return "True", nil
-	case "false":
-		return "False", nil
-	}
-	if strings.HasPrefix(value, "\"") && strings.HasSuffix(value, "\"") {
-		decoded, err := strconv.Unquote(value)
-		if err != nil {
-			return "", fmt.Errorf("decode C# string default %s: %w", value, err)
+	case types.LiteralBool:
+		if literal.Value == "true" {
+			return "True", nil
 		}
-		return strconv.Quote(decoded), nil
+		return "False", nil
+	case types.LiteralString, types.LiteralRune:
+		return strconv.Quote(literal.Value), nil
+	case types.LiteralInteger, types.LiteralFloat:
+		if normalized, ok := normalizeCSharpNumericLiteral(literal.Raw); ok {
+			return normalized, nil
+		}
+	case types.LiteralEnum:
+		return literal.EnumType + "." + pythonEnumMember(literal.EnumMember), nil
 	}
-	if normalized, ok := normalizeCSharpNumericLiteral(value); ok {
-		return normalized, nil
-	}
-	if parts := strings.Split(value, "."); len(parts) == 2 &&
-		pythonDeclarationIdentifier.MatchString(parts[0]) && pythonDeclarationIdentifier.MatchString(parts[1]) {
-		return parts[0] + "." + pythonEnumMember(parts[1]), nil
-	}
-	return "", fmt.Errorf("unsupported C# default literal %q", raw)
+	return "", fmt.Errorf("unsupported C# default literal %q", literal.Raw)
 }
 
 func normalizeCSharpNumericLiteral(value string) (string, bool) {
@@ -266,9 +252,7 @@ func normalizeCSharpNumericLiteral(value string) (string, bool) {
 			base = 2
 		}
 		digits, _ = stripIntegralSuffix(digits)
-		if strings.HasPrefix(digits, "_") {
-			digits = digits[1:]
-		}
+		digits = strings.TrimPrefix(digits, "_")
 		if !validDigitSeparators(digits, func(b byte) bool { return digitValue(b) < base }) {
 			return "", false
 		}

@@ -12,13 +12,13 @@ type Registry struct {
 
 // ClassInfo represents a parsed C# class (imported to avoid circular dependency)
 type ClassInfo struct {
-	Name         string
-	Namespace    string
-	BaseTypes    []string
-	Fields       []FieldInfo
-	Properties   []PropertyInfo
-	Methods      []MethodInfo
-	EnumValues   []EnumValue
+	Name          string
+	Namespace     string
+	BaseTypes     []string
+	Fields        []FieldInfo
+	Properties    []PropertyInfo
+	Methods       []MethodInfo
+	EnumValues    []EnumValue
 	IsInterface   bool
 	IsEnum        bool
 	JsonConverter string // short name from [JsonConverter(typeof(X))] at type level; "" if absent
@@ -261,24 +261,34 @@ func (r *Registry) makeKey(namespace, name string) string {
 }
 
 // mergeClasses merges two partial classes
-func (r *Registry) mergeClasses(existing, new *ClassInfo) *ClassInfo {
+func (r *Registry) mergeClasses(existing, incoming *ClassInfo) *ClassInfo {
+	converter := existing.JsonConverter
+	if converter == "" {
+		converter = incoming.JsonConverter
+	}
 	merged := &ClassInfo{
-		Name:        existing.Name,
-		Namespace:   existing.Namespace,
-		IsInterface: existing.IsInterface || new.IsInterface,
+		Name:          existing.Name,
+		Namespace:     existing.Namespace,
+		IsInterface:   existing.IsInterface || incoming.IsInterface,
+		IsEnum:        existing.IsEnum || incoming.IsEnum,
+		JsonConverter: converter,
+		IsAbstract:    existing.IsAbstract || incoming.IsAbstract,
 	}
 
 	// Merge base types
-	merged.BaseTypes = append(append([]string{}, existing.BaseTypes...), new.BaseTypes...)
+	merged.BaseTypes = append(append([]string{}, existing.BaseTypes...), incoming.BaseTypes...)
 
 	// Merge fields
-	merged.Fields = append(append([]FieldInfo{}, existing.Fields...), new.Fields...)
+	merged.Fields = append(append([]FieldInfo{}, existing.Fields...), incoming.Fields...)
 
 	// Merge properties
-	merged.Properties = append(append([]PropertyInfo{}, existing.Properties...), new.Properties...)
+	merged.Properties = append(append([]PropertyInfo{}, existing.Properties...), incoming.Properties...)
 
 	// Merge methods
-	merged.Methods = append(append([]MethodInfo{}, existing.Methods...), new.Methods...)
+	merged.Methods = append(append([]MethodInfo{}, existing.Methods...), incoming.Methods...)
+
+	// Merge enum values
+	merged.EnumValues = append(append([]EnumValue{}, existing.EnumValues...), incoming.EnumValues...)
 
 	return merged
 }
@@ -304,11 +314,17 @@ func (c *ClassInfo) HasSerializableMembers() bool {
 // isSerializableMember returns true if the member should be included in serialization.
 // A member is serializable if it's public, or if it has a JsonProperty tag.
 func isSerializableMember(modifiers []string, tags []string) bool {
-	// Check for public modifier
+	public := false
 	for _, mod := range modifiers {
-		if strings.EqualFold(mod, "public") {
-			return true
+		switch {
+		case strings.EqualFold(mod, "static"), strings.EqualFold(mod, "event"):
+			return false
+		case strings.EqualFold(mod, "public"):
+			public = true
 		}
+	}
+	if public {
+		return true
 	}
 	// Check for JsonProperty tag (makes private members serializable)
 	for _, tag := range tags {

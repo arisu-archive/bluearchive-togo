@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/arisu-archive/bluearchive-togo/pkg/converter/backend"
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
 	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
-	"github.com/arisu-archive/bluearchive-togo/pkg/generator/python"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator/golang"
 	"github.com/arisu-archive/bluearchive-togo/pkg/parser"
 	"github.com/arisu-archive/bluearchive-togo/pkg/writer"
 	"github.com/sirupsen/logrus"
@@ -32,8 +31,13 @@ type Converter struct {
 }
 
 type generationJob struct {
-	backend backend.Backend
-	classes []*types.ClassInfo
+	generator outputGenerator
+	schema    *types.Schema
+}
+
+type outputGenerator interface {
+	Name() string
+	Generate(schema *types.Schema) ([]generator.Artifact, error)
 }
 
 // NewConverter creates a new Converter
@@ -71,14 +75,14 @@ func (c *Converter) Convert(ctx context.Context) error {
 
 	c.logger.Infof("Parsed %d classes", len(registry.GetAllClasses()))
 
-	// Step 3: Resolve a target-appropriate class set and configure each backend.
+	// Step 3: Resolve a target-appropriate class set and configure each generator.
 	jobs, err := c.buildGenerationJobs(registry)
 	if err != nil {
-		return fmt.Errorf("backend setup failed: %w", err)
+		return fmt.Errorf("generator setup failed: %w", err)
 	}
 
-	// Step 4: Generate every selected backend before writing the validated batch.
-	artifacts, err := c.generateArtifacts(registry, jobs)
+	// Step 4: Run every selected generator before writing the validated batch.
+	artifacts, err := c.generateArtifacts(jobs)
 	if err != nil {
 		return fmt.Errorf("code generation failed: %w", err)
 	}
@@ -93,51 +97,47 @@ func (c *Converter) Convert(ctx context.Context) error {
 func (c *Converter) buildGenerationJobs(registry *types.Registry) ([]generationJob, error) {
 	result := make([]generationJob, 0, len(c.targets))
 	for _, target := range c.targets {
-		var targetBackend backend.Backend
-		var resolutionMappings map[string]string
-		switch target {
-		case TargetGo:
-			packageName := c.derivePackageName()
-			c.logger.Infof("Using Go package name: %s", packageName)
-			targetBackend = backend.NewGo(backend.GoConfig{
-				PackageName:       packageName,
-				NamespaceMappings: c.namespaceMappings,
-				ImportAliases:     c.importAliases,
-				OmitEmpty:         c.omitEmpty,
-				OmitZero:          c.omitZero,
-			})
-			resolutionMappings = c.namespaceMappings
-		case TargetPython:
-			targetBackend = python.New()
-		default:
+		spec, ok := lookupTarget(target)
+		if !ok {
 			return nil, fmt.Errorf("unknown target %q", target)
 		}
+		targetGenerator := spec.newGenerator(c)
+		var resolutionMappings map[string]string
+		if spec.resolutionMappings != nil {
+			resolutionMappings = spec.resolutionMappings(c)
+		}
 
-		resolver := types.NewResolver(registry, resolutionMappings, c.logger)
+		resolver := types.NewResolver(
+			registry,
+			resolutionMappings,
+			c.logger,
+			types.WithDependencyExpander(types.ConverterDependencies),
+		)
 		classes, err := resolver.ResolveClasses(c.namespaceFilter)
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s classes: %w", target, err)
 		}
+		schema, err := types.BuildSchema(classes, registry)
+		if err != nil {
+			return nil, fmt.Errorf("normalize %s schema: %w", target, err)
+		}
 		c.logger.Infof("Selected %d classes for %s output", len(classes), target)
-		result = append(result, generationJob{backend: targetBackend, classes: classes})
+		result = append(result, generationJob{generator: targetGenerator, schema: schema})
 	}
 	return result, nil
 }
 
-func (c *Converter) generateArtifacts(
-	registry *types.Registry,
-	jobs []generationJob,
-) ([]backend.Artifact, error) {
+func (c *Converter) generateArtifacts(jobs []generationJob) ([]generator.Artifact, error) {
 	multiple := len(jobs) > 1
-	var result []backend.Artifact
+	var result []generator.Artifact
 	for _, job := range jobs {
-		generated, err := job.backend.Generate(job.classes, registry)
+		generated, err := job.generator.Generate(job.schema)
 		if err != nil {
-			return nil, fmt.Errorf("generate %s artifacts: %w", job.backend.Name(), err)
+			return nil, fmt.Errorf("generate %s artifacts: %w", job.generator.Name(), err)
 		}
 		for _, artifact := range generated {
 			if multiple {
-				artifact.Path = path.Join(job.backend.Name(), artifact.Path)
+				artifact.Path = path.Join(job.generator.Name(), artifact.Path)
 			}
 			result = append(result, artifact)
 		}
@@ -156,11 +156,12 @@ func (c *Converter) validateInputs() error {
 		return fmt.Errorf("at least one output target is required")
 	}
 	for _, target := range c.targets {
-		if target != TargetGo && target != TargetPython {
+		spec, ok := lookupTarget(target)
+		if !ok {
 			return fmt.Errorf("unknown target %q", target)
 		}
-		if target == TargetGo && strings.TrimSpace(c.modulePath) == "" {
-			return fmt.Errorf("module path is required for Go output")
+		if spec.requiresModulePath && strings.TrimSpace(c.modulePath) == "" {
+			return fmt.Errorf("module path is required for %s output", target)
 		}
 	}
 
@@ -244,5 +245,5 @@ func (c *Converter) parseFiles(ctx context.Context, registry *types.Registry) er
 // derivePackageName derives the Go package name
 func (c *Converter) derivePackageName() string {
 	// Always use the output directory name as the package name
-	return generator.DerivePackageName("", c.outputDir)
+	return golang.DerivePackageName("", c.outputDir)
 }

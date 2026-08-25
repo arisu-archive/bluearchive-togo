@@ -9,9 +9,7 @@ import (
 )
 
 const (
-	tbgEncounterDBConverter = "TBGEncounterDBConverter"
-	tbgEncounterDBPolyName  = "TBGEncounterDBPoly"
-	tbgRewardFieldName      = "RewardUniqueIdByIndex"
+	tbgEncounterDBPolyName = "TBGEncounterDBPoly"
 )
 
 type specialResult struct {
@@ -20,31 +18,29 @@ type specialResult struct {
 	Imports []string
 }
 
-func emitSpecialClass(class *types.ClassInfo, _ map[string]bool, _ *types.Registry) (specialResult, error) {
-	switch class.JsonConverter {
-	case "", "StringEnumConverter":
+func emitSpecialClass(declaration *types.Declaration) (specialResult, error) {
+	switch declaration.Converter {
+	case types.ConverterNone, types.ConverterStringEnum, types.ConverterTBGEncounterDB:
 		return specialResult{}, nil
-	case "KillLogCollectionConverter":
-		return specialResult{Handled: true, Code: emitKillLogCollection(class.Name)}, nil
-	case tbgEncounterDBConverter:
-		return specialResult{}, nil
+	case types.ConverterKillLogCollection:
+		return specialResult{Handled: true, Code: emitKillLogCollection(declaration.Name)}, nil
 	default:
-		return specialResult{}, fmt.Errorf("unsupported JsonConverter %q on class %s", class.JsonConverter, qualifiedName(class))
+		return specialResult{}, fmt.Errorf("unsupported converter %d on class %s", declaration.Converter, declaration.QualifiedName())
 	}
 }
 
-func emitSpecialFieldMethods(className string, field pythonField, mappedType string) (string, []string, error) {
-	switch field.JsonConverter {
-	case "", "StringEnumConverter", tbgEncounterDBConverter:
+func emitSpecialFieldMethods(className string, member types.Member, mappedType string) (string, []string, error) {
+	switch member.Converter {
+	case types.ConverterNone, types.ConverterStringEnum, types.ConverterTBGEncounterDB:
 		return "", nil, nil
-	case "VectorConverter":
-		return emitVectorField(className, field.Name, mappedType)
-	case "TBGHexLocationConverter":
-		return emitHexField(className, field.Name, mappedType)
-	case "JsonStringConverter":
-		return emitJSONStringField(field.Name), []string{"import json as _json"}, nil
+	case types.ConverterVector:
+		return emitVectorField(className, member.Name, mappedType)
+	case types.ConverterTBGHexLocation:
+		return emitHexField(className, member.Name, mappedType)
+	case types.ConverterJSONString:
+		return emitJSONStringField(member.Name), []string{"import json as _json"}, nil
 	default:
-		return "", nil, fmt.Errorf("unsupported JsonConverter %q on %s.%s", field.JsonConverter, className, field.Name)
+		return "", nil, fmt.Errorf("unsupported converter %d on %s.%s", member.Converter, className, member.Name)
 	}
 }
 
@@ -140,69 +136,35 @@ func emitKillLogCollection(name string) string {
         }`, name)
 }
 
-func selectedTBGEncounterPoly(classes []*types.ClassInfo, selected map[string]bool, registry *types.Registry) (specialResult, error) {
-	var base *types.ClassInfo
-	var subclasses []*types.ClassInfo
-	for _, class := range classes {
-		if class.JsonConverter != tbgEncounterDBConverter {
-			continue
-		}
-		direct := selectedDirectSubclasses(class, selected, registry)
-		if len(direct) == 0 {
+func selectedTBGEncounterPoly(declarations []*types.Declaration) (specialResult, error) {
+	var base *types.Declaration
+	var spec *types.PolymorphicSpec
+	for _, declaration := range declarations {
+		if declaration.Converter != types.ConverterTBGEncounterDB ||
+			declaration.Polymorphic == nil || len(declaration.Polymorphic.Cases) == 0 {
 			continue
 		}
 		if base != nil {
 			return specialResult{}, fmt.Errorf(
 				"multiple selected classes require %s: %s and %s",
-				tbgEncounterDBPolyName, qualifiedName(base), qualifiedName(class),
+				tbgEncounterDBPolyName, base.QualifiedName(), declaration.QualifiedName(),
 			)
 		}
-		base = class
-		subclasses = direct
+		base = declaration
+		spec = declaration.Polymorphic
 	}
 	if base == nil {
 		return specialResult{}, nil
 	}
-	return specialResult{Handled: true, Code: emitTBGEncounterPoly(subclasses)}, nil
+	return specialResult{Handled: true, Code: emitTBGEncounterPoly(spec.Cases)}, nil
 }
 
-func selectedDirectSubclasses(base *types.ClassInfo, selected map[string]bool, registry *types.Registry) []*types.ClassInfo {
-	var subclasses []*types.ClassInfo
-	for _, candidate := range registry.GetAllClasses() {
-		if !selected[qualifiedName(candidate)] {
-			continue
-		}
-		for _, baseName := range candidate.BaseTypes {
-			if baseName == base.Name {
-				subclasses = append(subclasses, candidate)
-				break
-			}
-		}
+func emitTBGEncounterPoly(cases []types.PolymorphicCase) string {
+	names := make([]string, len(cases))
+	for i, polymorphicCase := range cases {
+		names[i] = polymorphicCase.ClassName
 	}
-	sort.SliceStable(subclasses, func(i, j int) bool {
-		return subclasses[i].Name < subclasses[j].Name
-	})
-	return subclasses
-}
-
-func emitTBGEncounterPoly(subclasses []*types.ClassInfo) string {
-	names := make([]string, len(subclasses))
-	available := make(map[string]bool, len(subclasses))
-	for i, subclass := range subclasses {
-		names[i] = subclass.Name
-		available[subclass.Name] = true
-	}
-
-	discriminators := []struct {
-		value int
-		model string
-	}{
-		{value: 1, model: "TBGBattleEncounterDB"},
-		{value: 2, model: "TBGBattleEncounterDB"},
-		{value: 3, model: "TBGRandomEncounterDB"},
-		{value: 4, model: "TBGFacilityEncounterDB"},
-		{value: 5, model: "TBGTreasureBoxEncounterDB"},
-	}
+	sort.Strings(names)
 
 	var source strings.Builder
 	fmt.Fprintf(&source, "class %s(RootModel[%s]):\n", tbgEncounterDBPolyName, strings.Join(names, " | "))
@@ -214,9 +176,9 @@ func emitTBGEncounterPoly(subclasses []*types.ClassInfo) string {
 	source.WriteString("        if not isinstance(value, dict):\n")
 	fmt.Fprintf(&source, "            raise ValueError(%q)\n", tbgEncounterDBPolyName+" expects an object")
 	source.WriteString("        model_type = {\n")
-	for _, entry := range discriminators {
-		if available[entry.model] {
-			fmt.Fprintf(&source, "            %d: %s,\n", entry.value, entry.model)
+	for _, polymorphicCase := range cases {
+		for _, discriminator := range polymorphicCase.Discriminators {
+			fmt.Fprintf(&source, "            %d: %s,\n", discriminator, polymorphicCase.ClassName)
 		}
 	}
 	source.WriteString("        }.get(value.get(\"type\"))\n")

@@ -42,7 +42,8 @@ func NewConvertCmd() *cobra.Command {
 		panic(fmt.Errorf("failed to mark namespace flag as required: %w", err))
 	}
 	cmd.Flags().StringVarP(&c.modulePath, "module", "m", "", "Go module base path (required when target go is selected)")
-	cmd.Flags().StringSliceVar(&c.targets, "target", nil, "Output target: go or python (optional, repeatable; default go)")
+	targetHelp := fmt.Sprintf("Output target: %s (optional, repeatable; default go)", strings.Join(converter.SupportedTargetNames(), " or "))
+	cmd.Flags().StringSliceVar(&c.targets, "target", nil, targetHelp)
 	cmd.Flags().BoolVar(&c.omitEmpty, "omit-empty", false, "Add omitempty tags to all struct fields")
 	cmd.Flags().BoolVar(&c.omitZero, "omit-zero", false, "Add omitzero tags to all struct fields")
 	cmd.Flags().StringSliceVar(&c.namespaceMappings, "map", nil, "Namespace mappings in format 'Namespace=importPath' or 'Namespace=alias:importPath' (optional, can be repeated)")
@@ -109,8 +110,8 @@ func (c *convertCmd) validate() ([]converter.Target, error) {
 		return nil, err
 	}
 	for _, target := range targets {
-		if target == converter.TargetGo && strings.TrimSpace(c.modulePath) == "" {
-			return nil, fmt.Errorf("--module is required when target go is selected")
+		if converter.TargetRequiresModulePath(target) && strings.TrimSpace(c.modulePath) == "" {
+			return nil, fmt.Errorf("--module is required when target %s is selected", target)
 		}
 	}
 	return targets, nil

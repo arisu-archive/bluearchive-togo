@@ -1,4 +1,4 @@
-// Package python generates deterministic Pydantic models from parsed C# metadata.
+// Package python generates deterministic Pydantic models from normalized schemas.
 package python
 
 import (
@@ -7,121 +7,34 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/arisu-archive/bluearchive-togo/pkg/converter/backend"
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
 )
 
-// Generator renders parsed C# metadata as a Python module.
+// Generator renders a normalized schema as a Python module.
 type Generator struct{}
-
-var _ backend.Backend = (*Generator)(nil)
 
 // New returns a Python generator.
 func New() *Generator { return &Generator{} }
 
-// Name returns the backend identifier used by converter orchestration.
+// Name returns the target identifier used by converter orchestration.
 func (g *Generator) Name() string { return "python" }
 
 // Generate returns deterministic models.py and __init__.py artifacts.
-func (g *Generator) Generate(classes []*types.ClassInfo, registry *types.Registry) ([]backend.Artifact, error) {
-	if registry == nil {
-		return nil, fmt.Errorf("generate Python models: registry is nil")
+func (g *Generator) Generate(schema *types.Schema) ([]generator.Artifact, error) {
+	if schema == nil {
+		return nil, fmt.Errorf("generate Python models: schema is nil")
 	}
-	ordered, err := orderForEmission(classes, registry)
-	if err != nil {
-		return nil, err
-	}
-	mapper := NewMapper(registry)
-	models, exported, err := generateModels(ordered, registry, mapper)
+	mapper := NewMapper(schema)
+	models, exported, err := generateModels(schema.Declarations, schema, mapper)
 	if err != nil {
 		return nil, err
 	}
 	initSource := generateInit(exported)
-	return []backend.Artifact{
+	return []generator.Artifact{
 		{Path: "models.py", Content: []byte(models)},
 		{Path: "__init__.py", Content: []byte(initSource)},
 	}, nil
-}
-
-func orderForEmission(classes []*types.ClassInfo, registry *types.Registry) ([]*types.ClassInfo, error) {
-	candidates := append([]*types.ClassInfo(nil), classes...)
-	for i, class := range candidates {
-		if class == nil {
-			return nil, fmt.Errorf("order Python models: class at index %d is nil", i)
-		}
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		return qualifiedName(candidates[i]) < qualifiedName(candidates[j])
-	})
-
-	selected := make(map[string]*types.ClassInfo, len(candidates))
-	for _, class := range candidates {
-		name := qualifiedName(class)
-		if _, exists := selected[name]; exists {
-			return nil, fmt.Errorf("duplicate selected class %s", name)
-		}
-		selected[name] = class
-	}
-
-	state := make(map[string]uint8, len(candidates))
-	stack := make([]string, 0, len(candidates))
-	ordered := make([]*types.ClassInfo, 0, len(candidates))
-	var visit func(*types.ClassInfo) error
-	visit = func(class *types.ClassInfo) error {
-		name := qualifiedName(class)
-		switch state[name] {
-		case 2:
-			return nil
-		case 1:
-			cycleStart := 0
-			for i, stacked := range stack {
-				if stacked == name {
-					cycleStart = i
-					break
-				}
-			}
-			cycle := append(append([]string(nil), stack[cycleStart:]...), name)
-			return fmt.Errorf("inheritance cycle: %s", strings.Join(cycle, " -> "))
-		}
-
-		state[name] = 1
-		stack = append(stack, name)
-		dependencies := make([]*types.ClassInfo, 0, len(class.BaseTypes))
-		seenDependencies := make(map[string]bool)
-		for _, baseName := range class.BaseTypes {
-			base, ok := selectedBase(baseName, class.Namespace, selected, registry)
-			if ok && !seenDependencies[qualifiedName(base)] {
-				dependencies = append(dependencies, base)
-				seenDependencies[qualifiedName(base)] = true
-			}
-		}
-		for _, field := range serializableFields(class) {
-			dependency, ok := selectedDefaultDependency(field, class.Namespace, selected, registry)
-			if ok && !seenDependencies[qualifiedName(dependency)] {
-				dependencies = append(dependencies, dependency)
-				seenDependencies[qualifiedName(dependency)] = true
-			}
-		}
-		sort.SliceStable(dependencies, func(i, j int) bool {
-			return qualifiedName(dependencies[i]) < qualifiedName(dependencies[j])
-		})
-		for _, dependency := range dependencies {
-			if err := visit(dependency); err != nil {
-				return err
-			}
-		}
-		stack = stack[:len(stack)-1]
-		state[name] = 2
-		ordered = append(ordered, class)
-		return nil
-	}
-
-	for _, class := range candidates {
-		if err := visit(class); err != nil {
-			return nil, err
-		}
-	}
-	return ordered, nil
 }
 
 func generateInit(exported []string) string {
@@ -137,54 +50,61 @@ func generateInit(exported []string) string {
 	return "from .models import " + strings.Join(ordered, ", ") + "\n\n__all__ = [" + strings.Join(quoted, ", ") + "]\n"
 }
 
-func generateModels(classes []*types.ClassInfo, registry *types.Registry, mapper *Mapper) (string, []string, error) {
-	selected := make(map[string]bool, len(classes))
-	exportedByName := make(map[string]string, len(classes))
-	for _, class := range classes {
-		qualified := qualifiedName(class)
+func generateModels(
+	declarations []*types.Declaration,
+	schema *types.Schema,
+	mapper *Mapper,
+) (string, []string, error) {
+	selected := make(map[string]bool, len(declarations))
+	exportedByName := make(map[string]string, len(declarations))
+	for i, declaration := range declarations {
+		if declaration == nil {
+			return "", nil, fmt.Errorf("generate Python models: declaration at index %d is nil", i)
+		}
+		qualified := declaration.QualifiedName()
 		selected[qualified] = true
-		if !isPythonDeclarationIdentifier(class.Name) {
-			return "", nil, fmt.Errorf("generated class %s has invalid Python declaration identifier %q", qualified, class.Name)
+		if !isPythonDeclarationIdentifier(declaration.Name) {
+			return "", nil, fmt.Errorf("generated class %s has invalid Python declaration identifier %q", qualified, declaration.Name)
 		}
-		if isReservedModuleBinding(class.Name) {
-			return "", nil, fmt.Errorf("generated class %s conflicts with reserved Python module binding %q", qualified, class.Name)
+		if isReservedModuleBinding(declaration.Name) {
+			return "", nil, fmt.Errorf("generated class %s conflicts with reserved Python module binding %q", qualified, declaration.Name)
 		}
-		if previous, exists := exportedByName[class.Name]; exists {
-			return "", nil, fmt.Errorf("duplicate exported class name %q: %s and %s", class.Name, previous, qualified)
+		if previous, exists := exportedByName[declaration.Name]; exists {
+			return "", nil, fmt.Errorf("duplicate exported class name %q: %s and %s", declaration.Name, previous, qualified)
 		}
-		exportedByName[class.Name] = qualified
+		exportedByName[declaration.Name] = qualified
 	}
-	polymorphic, err := selectedTBGEncounterPoly(classes, selected, registry)
+	polymorphic, err := selectedTBGEncounterPoly(declarations)
 	if err != nil {
 		return "", nil, err
 	}
 
-	declarations := make([]string, 0, len(classes)+1)
-	models := make([]string, 0, len(classes)+1)
+	rendered := make([]string, 0, len(declarations)+1)
+	models := make([]string, 0, len(declarations)+1)
 	imports := make(map[string]bool)
-	exported := make([]string, 0, len(classes)+1)
-	for _, class := range classes {
-		var declaration string
-		special, err := emitSpecialClass(class, selected, registry)
+	exported := make([]string, 0, len(declarations)+1)
+	for _, declaration := range declarations {
+		var sourceDeclaration string
+		special, err := emitSpecialClass(declaration)
 		if err != nil {
 			return "", nil, err
 		}
 		if special.Handled {
-			declaration = special.Code
+			sourceDeclaration = special.Code
 			for _, importLine := range special.Imports {
 				imports[importLine] = true
 			}
-			models = append(models, class.Name)
-		} else if class.IsEnum {
+			models = append(models, declaration.Name)
+		} else if declaration.IsEnum {
 			var err error
-			declaration, err = emitEnum(class)
+			sourceDeclaration, err = emitEnum(declaration)
 			if err != nil {
 				return "", nil, err
 			}
 		} else {
 			var classImports []string
 			var err error
-			declaration, classImports, err = emitModel(class, selected, registry, mapper, polymorphic.Handled)
+			sourceDeclaration, classImports, err = emitModel(declaration, selected, schema, mapper, polymorphic.Handled)
 			if err != nil {
 				return "", nil, err
 			}
@@ -193,13 +113,13 @@ func generateModels(classes []*types.ClassInfo, registry *types.Registry, mapper
 					imports[importLine] = true
 				}
 			}
-			models = append(models, class.Name)
+			models = append(models, declaration.Name)
 		}
-		declarations = append(declarations, declaration)
-		exported = append(exported, class.Name)
+		rendered = append(rendered, sourceDeclaration)
+		exported = append(exported, declaration.Name)
 	}
 	if polymorphic.Handled {
-		declarations = append(declarations, polymorphic.Code)
+		rendered = append(rendered, polymorphic.Code)
 		models = append(models, tbgEncounterDBPolyName)
 		exported = append(exported, tbgEncounterDBPolyName)
 		for _, importLine := range polymorphic.Imports {
@@ -220,7 +140,7 @@ func generateModels(classes []*types.ClassInfo, registry *types.Registry, mapper
 		source.WriteByte('\n')
 	}
 	source.WriteString(archiveModelPreamble)
-	for _, declaration := range declarations {
+	for _, declaration := range rendered {
 		source.WriteString("\n\n")
 		source.WriteString(declaration)
 	}
@@ -307,26 +227,26 @@ class Color(_ArchiveModel):
     b: float = Field(alias="B")
     a: float = Field(alias="A")`
 
-func emitEnum(class *types.ClassInfo) (string, error) {
+func emitEnum(declaration *types.Declaration) (string, error) {
 	base := "IntEnum"
-	stringValues := class.JsonConverter == "StringEnumConverter"
+	stringValues := declaration.Converter == types.ConverterStringEnum
 	if stringValues {
 		base = "StrEnum"
 	}
 
 	var source strings.Builder
-	fmt.Fprintf(&source, "class %s(%s):\n", class.Name, base)
-	if len(class.EnumValues) == 0 {
+	fmt.Fprintf(&source, "class %s(%s):\n", declaration.Name, base)
+	if len(declaration.EnumValues) == 0 {
 		source.WriteString("    pass")
 		return source.String(), nil
 	}
 
-	seen := make(map[string]string, len(class.EnumValues))
+	seen := make(map[string]string, len(declaration.EnumValues))
 	nextValue := int64(0)
-	for _, value := range class.EnumValues {
+	for _, value := range declaration.EnumValues {
 		member := pythonEnumMember(value.Name)
 		if previous, exists := seen[member]; exists {
-			return "", fmt.Errorf("enum %s members %q and %q both map to Python name %q", class.Name, previous, value.Name, member)
+			return "", fmt.Errorf("enum %s members %q and %q both map to Python name %q", declaration.Name, previous, value.Name, member)
 		}
 		seen[member] = value.Name
 
@@ -339,7 +259,7 @@ func emitEnum(class *types.ClassInfo) (string, error) {
 		if strings.TrimSpace(value.Value) != "" {
 			parsed, err := strconv.ParseInt(strings.TrimSpace(value.Value), 0, 64)
 			if err != nil {
-				return "", fmt.Errorf("emit enum %s member %s value %q: expected numeric literal: %w", class.Name, value.Name, value.Value, err)
+				return "", fmt.Errorf("emit enum %s member %s value %q: expected numeric literal: %w", declaration.Name, value.Name, value.Value, err)
 			}
 			emitted = parsed
 		}
@@ -349,39 +269,37 @@ func emitEnum(class *types.ClassInfo) (string, error) {
 	return strings.TrimSuffix(source.String(), "\n"), nil
 }
 
-func emitModel(class *types.ClassInfo, selected map[string]bool, registry *types.Registry, mapper *Mapper, tbgWrapperAvailable bool) (string, []string, error) {
-	fields := serializableFields(class)
-	if class.JsonConverter == tbgEncounterDBConverter {
-		for i := range fields {
-			if fields[i].Name == tbgRewardFieldName {
-				fields[i].JsonConverter = "JsonStringConverter"
-			}
-		}
-	}
-	seen := make(map[string]string, len(fields))
-	for _, field := range fields {
-		name := pythonIdentifier(field.Name)
+func emitModel(
+	declaration *types.Declaration,
+	selected map[string]bool,
+	schema *types.Schema,
+	mapper *Mapper,
+	tbgWrapperAvailable bool,
+) (string, []string, error) {
+	seen := make(map[string]string, len(declaration.Members))
+	for _, member := range declaration.Members {
+		name := pythonIdentifier(member.Name)
 		if previous, exists := seen[name]; exists {
-			return "", nil, fmt.Errorf("model %s members %q and %q both map to Python name %q", class.Name, previous, field.Name, name)
+			return "", nil, fmt.Errorf("model %s members %q and %q both map to Python name %q", declaration.Name, previous, member.Name, name)
 		}
-		seen[name] = field.Name
+		seen[name] = member.Name
 	}
 
-	bases := modelBases(class, selected, registry)
+	bases := modelBases(declaration, selected, schema)
 	if len(bases) == 0 {
 		bases = []string{"_ArchiveModel"}
 	}
 	var source strings.Builder
-	fmt.Fprintf(&source, "class %s(%s):\n", class.Name, strings.Join(bases, ", "))
-	if len(fields) == 0 {
+	fmt.Fprintf(&source, "class %s(%s):\n", declaration.Name, strings.Join(bases, ", "))
+	if len(declaration.Members) == 0 {
 		source.WriteString("    pass")
 		return source.String(), nil, nil
 	}
 
 	var imports []string
-	mappedTypes := make([]string, len(fields))
-	for i, field := range fields {
-		expression, mappedType, fieldImports, err := fieldExpression(field, mapper, class, tbgWrapperAvailable)
+	mappedTypes := make([]string, len(declaration.Members))
+	for i, member := range declaration.Members {
+		expression, mappedType, fieldImports, err := fieldExpression(member, mapper, declaration, tbgWrapperAvailable)
 		if err != nil {
 			return "", nil, err
 		}
@@ -391,8 +309,8 @@ func emitModel(class *types.ClassInfo, selected map[string]bool, registry *types
 		source.WriteByte('\n')
 		imports = append(imports, fieldImports...)
 	}
-	for i, field := range fields {
-		methods, methodImports, err := emitSpecialFieldMethods(qualifiedName(class), field, mappedTypes[i])
+	for i, member := range declaration.Members {
+		methods, methodImports, err := emitSpecialFieldMethods(declaration.QualifiedName(), member, mappedTypes[i])
 		if err != nil {
 			return "", nil, err
 		}
@@ -407,17 +325,17 @@ func emitModel(class *types.ClassInfo, selected map[string]bool, registry *types
 	return strings.TrimSuffix(source.String(), "\n"), imports, nil
 }
 
-func modelBases(class *types.ClassInfo, selected map[string]bool, registry *types.Registry) []string {
-	bases := make([]string, 0, len(class.BaseTypes))
-	for _, baseName := range class.BaseTypes {
-		if strings.Contains(baseName, "<") {
+func modelBases(declaration *types.Declaration, selected map[string]bool, schema *types.Schema) []string {
+	bases := make([]string, 0, len(declaration.BaseTypes))
+	for _, baseExpression := range declaration.BaseTypes {
+		if baseExpression.Kind != types.TypeNamed || len(baseExpression.Arguments) != 0 {
 			continue
 		}
-		base, ok := lookupBase(baseName, class.Namespace, registry)
-		if !ok || !selected[qualifiedName(base)] {
+		base, err := schema.LookupByNameWithMappings(baseExpression.Name, declaration.Namespace, nil)
+		if err != nil || !selected[base.QualifiedName()] {
 			continue
 		}
-		if base.IsEnum || base.IsCollectionSubclass() || base.IsInterface && !base.HasSerializableMembers() {
+		if base.IsEnum || base.IsCollectionSubclass || base.IsInterface && !base.HasSerializableMembers {
 			continue
 		}
 		bases = append(bases, base.Name)
@@ -425,149 +343,62 @@ func modelBases(class *types.ClassInfo, selected map[string]bool, registry *type
 	return bases
 }
 
-func serializableFields(class *types.ClassInfo) []pythonField {
-	fields := make([]pythonField, 0, len(class.Fields)+len(class.Properties))
-	for _, field := range class.Fields {
-		if !isSerializable(field.Modifiers, field.Tags) {
-			continue
-		}
-		fields = append(fields, pythonField{
-			Name: field.Name, CSType: field.Type, DefaultValue: field.DefaultValue,
-			JsonConverter: field.JsonConverter, JsonName: field.JsonName,
-			JsonNullHandling: field.JsonNullHandling, JsonDefaultHandling: field.JsonDefaultHandling,
-		})
-	}
-	for _, property := range class.Properties {
-		if !property.HasGetter || !isSerializable(property.Modifiers, property.Tags) {
-			continue
-		}
-		fields = append(fields, pythonField{
-			Name: property.Name, CSType: property.Type, DefaultValue: property.DefaultValue,
-			JsonConverter: property.JsonConverter, JsonName: property.JsonName,
-			JsonNullHandling: property.JsonNullHandling, JsonDefaultHandling: property.JsonDefaultHandling,
-		})
-	}
-	return fields
-}
-
-type pythonField struct {
-	Name                string
-	CSType              string
-	DefaultValue        *string
-	JsonConverter       string
-	JsonName            *string
-	JsonNullHandling    string
-	JsonDefaultHandling string
-}
-
-func fieldExpression(field pythonField, mapper *Mapper, class *types.ClassInfo, tbgWrapperAvailable bool) (string, string, []string, error) {
+func fieldExpression(
+	member types.Member,
+	mapper *Mapper,
+	declaration *types.Declaration,
+	tbgWrapperAvailable bool,
+) (string, string, []string, error) {
 	annotation := TypeRef{Expr: "str"}
 	var err error
-	if field.JsonConverter == tbgEncounterDBConverter {
+	if member.Converter == types.ConverterTBGEncounterDB {
 		if !tbgWrapperAvailable {
 			return "", "", nil, fmt.Errorf(
-				"JsonConverter %q on %s.%s requires %s, but the wrapper is unavailable",
-				field.JsonConverter, qualifiedName(class), field.Name, tbgEncounterDBPolyName,
+				"TBGEncounterDBConverter on %s.%s requires %s, but the wrapper is unavailable",
+				declaration.QualifiedName(), member.Name, tbgEncounterDBPolyName,
 			)
 		}
 		annotation.Expr = tbgEncounterDBPolyName
-	} else if field.JsonConverter != "StringEnumConverter" {
-		annotation, err = mapper.MapType(field.CSType, class.Namespace, class.Name)
+	} else if member.Converter != types.ConverterStringEnum {
+		annotation, err = mapper.MapTypeExpr(member.Type, declaration.Namespace, declaration.Name)
 		if err != nil {
-			return "", "", nil, fmt.Errorf("map field %s.%s type %q: %w", qualifiedName(class), field.Name, field.CSType, err)
+			return "", "", nil, fmt.Errorf("map field %s.%s type %q: %w", declaration.QualifiedName(), member.Name, member.SourceType, err)
 		}
 	}
 
-	wireName := field.Name
-	if field.JsonName != nil {
-		wireName = *field.JsonName
-	}
+	wireName := member.WireName
 	arguments := make([]string, 0, 3)
-	if field.DefaultValue != nil {
+	if member.Default != nil {
 		var defaultValue string
-		if field.JsonConverter == "StringEnumConverter" {
-			defaultValue, err = mapStringEnumDefault(*field.DefaultValue, mapper)
+		if member.Converter == types.ConverterStringEnum {
+			defaultValue, err = mapStringEnumDefault(*member.Default, mapper)
 		} else {
-			defaultValue, err = mapper.MapDefault(*field.DefaultValue)
+			defaultValue, err = mapper.MapLiteral(*member.Default)
 		}
 		if err != nil {
-			return "", "", nil, fmt.Errorf("map default for field %s.%s: %w", qualifiedName(class), field.Name, err)
+			return "", "", nil, fmt.Errorf("map default for field %s.%s: %w", declaration.QualifiedName(), member.Name, err)
 		}
 		arguments = append(arguments, "default="+defaultValue)
 	}
 	arguments = append(arguments, "alias="+strconv.Quote(wireName))
 
 	metadata := make([]string, 0, 2)
-	if field.JsonNullHandling == "Ignore" {
+	if member.OmitNull {
 		metadata = append(metadata, `"ba_omit_none": True`)
 	}
-	if field.JsonDefaultHandling == "Ignore" || field.JsonDefaultHandling == "IgnoreAndPopulate" {
+	if member.OmitDefault {
 		metadata = append(metadata, `"ba_omit_default": True`)
 	}
 	if len(metadata) > 0 {
 		arguments = append(arguments, "json_schema_extra={"+strings.Join(metadata, ", ")+"}")
 	}
 
-	return pythonIdentifier(field.Name) + ": " + annotation.Expr + " = Field(" + strings.Join(arguments, ", ") + ")", annotation.Expr, annotation.Imports, nil
+	return pythonIdentifier(member.Name) + ": " + annotation.Expr + " = Field(" + strings.Join(arguments, ", ") + ")", annotation.Expr, annotation.Imports, nil
 }
 
-func mapStringEnumDefault(raw string, mapper *Mapper) (string, error) {
-	value := strings.TrimSpace(raw)
-	if separator := strings.LastIndex(value, "."); separator > 0 && separator < len(value)-1 {
-		return strconv.Quote(value[separator+1:]), nil
+func mapStringEnumDefault(literal types.Literal, mapper *Mapper) (string, error) {
+	if literal.Kind == types.LiteralEnum {
+		return strconv.Quote(literal.EnumMember), nil
 	}
-	return mapper.MapDefault(raw)
-}
-
-func isSerializable(modifiers, tags []string) bool {
-	for _, modifier := range modifiers {
-		if strings.EqualFold(modifier, "public") {
-			return true
-		}
-	}
-	for _, tag := range tags {
-		if strings.EqualFold(tag, "JsonProperty") {
-			return true
-		}
-	}
-	return false
-}
-
-func selectedBase(baseName, currentNamespace string, selected map[string]*types.ClassInfo, registry *types.Registry) (*types.ClassInfo, bool) {
-	base, ok := lookupBase(baseName, currentNamespace, registry)
-	if !ok {
-		return nil, false
-	}
-	selectedClass, ok := selected[qualifiedName(base)]
-	return selectedClass, ok
-}
-
-func selectedDefaultDependency(field pythonField, currentNamespace string, selected map[string]*types.ClassInfo, registry *types.Registry) (*types.ClassInfo, bool) {
-	if field.DefaultValue == nil || field.JsonConverter == "StringEnumConverter" {
-		return nil, false
-	}
-	parts := strings.Split(strings.TrimSpace(*field.DefaultValue), ".")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return nil, false
-	}
-	return selectedBase(parts[0], currentNamespace, selected, registry)
-}
-
-func lookupBase(baseName, currentNamespace string, registry *types.Registry) (*types.ClassInfo, bool) {
-	baseName = strings.TrimSpace(baseName)
-	if strings.Contains(baseName, "<") {
-		return nil, false
-	}
-	if class, ok := registry.Lookup(baseName); ok {
-		return class, true
-	}
-	class, err := registry.LookupByNameWithMappings(baseName, currentNamespace, nil)
-	return class, err == nil
-}
-
-func qualifiedName(class *types.ClassInfo) string {
-	if class.Namespace == "" {
-		return "." + class.Name
-	}
-	return class.Namespace + "." + class.Name
+	return mapper.MapLiteral(literal)
 }

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/arisu-archive/bluearchive-togo/pkg/converter/backend"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
 )
 
 // Writer handles file I/O operations
@@ -23,7 +23,7 @@ func NewWriter(outputDir string) *Writer {
 }
 
 // ValidateArtifacts rejects paths that do not remain under the output directory.
-func (w *Writer) ValidateArtifacts(artifacts []backend.Artifact) error {
+func (w *Writer) ValidateArtifacts(artifacts []generator.Artifact) error {
 	resolvedRoot, err := resolveExistingPath(w.outputDir)
 	if err != nil {
 		return fmt.Errorf("resolve output directory %q: %w", w.outputDir, err)
@@ -105,7 +105,7 @@ func resolveExistingPath(path string) (string, error) {
 }
 
 // WriteArtifacts validates an entire batch before writing any of its files.
-func (w *Writer) WriteArtifacts(artifacts []backend.Artifact) error {
+func (w *Writer) WriteArtifacts(artifacts []generator.Artifact) error {
 	if err := w.ValidateArtifacts(artifacts); err != nil {
 		return err
 	}
@@ -123,7 +123,7 @@ func (w *Writer) WriteArtifacts(artifacts []backend.Artifact) error {
 
 // WriteFile writes generated Go code to a file.
 func (w *Writer) WriteFile(filename string, content string) error {
-	return w.WriteArtifacts([]backend.Artifact{{Path: filename, Content: []byte(content)}})
+	return w.WriteArtifacts([]generator.Artifact{{Path: filename, Content: []byte(content)}})
 }
 
 // EnsureOutputDir creates the output directory if it doesn't exist

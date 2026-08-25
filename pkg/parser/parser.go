@@ -139,8 +139,8 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 	}
 
 	// Extract type-level [JsonConverter(typeof(X))] for both enums and reference
-	// classes. Stored as the short converter name so internal handlers can route
-	// (see pkg/converter/jsonconv).
+	// classes. Stored as the short converter name for target-neutral normalization
+	// in pkg/converter/types.
 	if arg, ok := p.extractAttributeArg(node, source, "JsonConverter"); ok {
 		class.JsonConverter = stripTypeofShortName(arg)
 	}

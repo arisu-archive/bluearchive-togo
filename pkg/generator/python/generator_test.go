@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
 )
 
 func TestPythonIdentifierNormalizesFieldsAndEscapesKeywords(t *testing.T) {
@@ -48,6 +49,39 @@ func TestPythonEnumMemberPreservesCaseAndEscapesInvalidIdentifiers(t *testing.T)
 	}
 }
 
+func TestGeneratorConsumesNormalizedSchema(t *testing.T) {
+	t.Parallel()
+
+	class := &types.ClassInfo{
+		Name:      "Account",
+		Namespace: "MX",
+		Fields: []types.FieldInfo{
+			{Name: "DisplayName", Type: "string", Modifiers: []string{"public"}},
+		},
+	}
+	registry := types.NewRegistry()
+	if err := registry.Register(class); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	schema, err := types.BuildSchema([]*types.ClassInfo{class}, registry)
+	if err != nil {
+		t.Fatalf("BuildSchema() error = %v", err)
+	}
+
+	class.Fields[0].Name = "MutatedAfterNormalization"
+	artifacts, err := New().Generate(schema)
+	if err != nil {
+		t.Fatalf("Generate() error = %v", err)
+	}
+	models := artifactByPath(t, artifacts, "models.py")
+	if !strings.Contains(models, "display_name: str") {
+		t.Errorf("models.py does not contain normalized field\n%s", models)
+	}
+	if strings.Contains(models, "mutated_after_normalization") {
+		t.Errorf("models.py used parser metadata mutated after BuildSchema()\n%s", models)
+	}
+}
+
 func TestMapperMapsCSharpTypesRecursively(t *testing.T) {
 	t.Parallel()
 
@@ -55,7 +89,7 @@ func TestMapperMapsCSharpTypesRecursively(t *testing.T) {
 	if err := registry.Register(&types.ClassInfo{Name: "AccountInfo", Namespace: "MX"}); err != nil {
 		t.Fatalf("register AccountInfo: %v", err)
 	}
-	mapper := NewMapper(registry)
+	mapper := mapperFromRegistry(t, registry)
 
 	cases := []struct {
 		input       string
@@ -107,7 +141,7 @@ func TestMapperMapsCSharpTypesRecursively(t *testing.T) {
 func TestMapperRejectsInvalidGenericArityAndUnknownCustomTypes(t *testing.T) {
 	t.Parallel()
 
-	mapper := NewMapper(types.NewRegistry())
+	mapper := mapperFromRegistry(t, types.NewRegistry())
 	cases := []struct {
 		input     string
 		wantError string
@@ -135,7 +169,7 @@ func TestMapperRejectsInvalidGenericArityAndUnknownCustomTypes(t *testing.T) {
 func TestMapperMapsSupportedDefaultLiterals(t *testing.T) {
 	t.Parallel()
 
-	mapper := NewMapper(types.NewRegistry())
+	mapper := mapperFromRegistry(t, types.NewRegistry())
 	cases := map[string]string{
 		"null":        "None",
 		"true":        "True",
@@ -163,7 +197,7 @@ func TestMapperMapsSupportedDefaultLiterals(t *testing.T) {
 func TestMapperNormalizesCSharpNumericDefaultLiterals(t *testing.T) {
 	t.Parallel()
 
-	mapper := NewMapper(types.NewRegistry())
+	mapper := mapperFromRegistry(t, types.NewRegistry())
 	tests := []struct {
 		input string
 		want  string
@@ -204,7 +238,7 @@ func TestMapperNormalizesCSharpNumericDefaultLiterals(t *testing.T) {
 func TestMapperRejectsUnsupportedDefaultLiteral(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewMapper(types.NewRegistry()).MapDefault("typeof(int)")
+	_, err := mapperFromRegistry(t, types.NewRegistry()).MapDefault("typeof(int)")
 	if err == nil {
 		t.Fatal("MapDefault(typeof(int)) unexpectedly succeeded")
 	}
@@ -216,7 +250,7 @@ func TestMapperRejectsUnsupportedDefaultLiteral(t *testing.T) {
 func TestMapperRejectsInvalidCSharpNumericDefaultLiterals(t *testing.T) {
 	t.Parallel()
 
-	mapper := NewMapper(types.NewRegistry())
+	mapper := mapperFromRegistry(t, types.NewRegistry())
 	for _, input := range []string{"1.0u", "1e3ul", "0x", "0b2", "1__0", "1e9999"} {
 		t.Run(input, func(t *testing.T) {
 			_, err := mapper.MapDefault(input)
@@ -265,7 +299,7 @@ func TestGeneratorEmitsPydanticModelsAndEnums(t *testing.T) {
 	if got, want := generator.Name(), "python"; got != want {
 		t.Fatalf("Name() = %q, want %q", got, want)
 	}
-	artifacts, err := generator.Generate([]*types.ClassInfo{account, mode, displayMode}, registry)
+	artifacts, err := generator.Generate(mustSchema(t, []*types.ClassInfo{account, mode, displayMode}, registry))
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -326,7 +360,7 @@ func TestGeneratorOrdersBaseBeforeDerivedModel(t *testing.T) {
 		}
 	}
 
-	artifacts, err := New().Generate([]*types.ClassInfo{child, base}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{child, base}, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -357,7 +391,7 @@ func TestGeneratorOrdersUnrelatedBasesLexicallyButPreservesDeclaredInheritance(t
 		}
 	}
 
-	artifacts, err := New().Generate([]*types.ClassInfo{child, zebra, yankee}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{child, zebra, yankee}, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -368,7 +402,7 @@ func TestGeneratorOrdersUnrelatedBasesLexicallyButPreservesDeclaredInheritance(t
 	if yankeeIndex == -1 || zebraIndex == -1 || childIndex == -1 {
 		t.Fatalf("models.py is missing a multiple-inheritance declaration\n%s", models)
 	}
-	if !(yankeeIndex < zebraIndex && zebraIndex < childIndex) {
+	if yankeeIndex >= zebraIndex || zebraIndex >= childIndex {
 		t.Errorf("declaration indexes YankeeBase=%d, ZebraBase=%d, AChild=%d; want lexical unrelated bases before child", yankeeIndex, zebraIndex, childIndex)
 	}
 }
@@ -391,7 +425,7 @@ func TestGeneratorSortsDynamicImportsAndUnrelatedDeclarations(t *testing.T) {
 		}
 	}
 
-	artifacts, err := New().Generate([]*types.ClassInfo{zeta, alpha}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{zeta, alpha}, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -417,7 +451,7 @@ func TestGeneratorRejectsInheritanceCycle(t *testing.T) {
 		}
 	}
 
-	_, err := New().Generate([]*types.ClassInfo{beta, alpha}, registry)
+	_, err := generateClasses([]*types.ClassInfo{beta, alpha}, registry)
 	if err == nil {
 		t.Fatal("Generate() unexpectedly accepted inheritance cycle")
 	}
@@ -440,7 +474,7 @@ func TestGeneratorRejectsPythonNameCollisions(t *testing.T) {
 				t.Fatalf("Register(%s.%s) error = %v", class.Namespace, class.Name, err)
 			}
 		}
-		_, err := New().Generate([]*types.ClassInfo{left, right}, registry)
+		_, err := generateClasses([]*types.ClassInfo{left, right}, registry)
 		if err == nil || !strings.Contains(err.Error(), "Shared") || !strings.Contains(err.Error(), "Left.Shared") || !strings.Contains(err.Error(), "Right.Shared") {
 			t.Fatalf("Generate() error = %v, want duplicate export with both classes", err)
 		}
@@ -458,7 +492,7 @@ func TestGeneratorRejectsPythonNameCollisions(t *testing.T) {
 		if err := registry.Register(class); err != nil {
 			t.Fatalf("Register(Collision) error = %v", err)
 		}
-		_, err := New().Generate([]*types.ClassInfo{class}, registry)
+		_, err := generateClasses([]*types.ClassInfo{class}, registry)
 		if err == nil || !strings.Contains(err.Error(), "Collision") || !strings.Contains(err.Error(), "UserId") || !strings.Contains(err.Error(), "user_id") {
 			t.Fatalf("Generate() error = %v, want member collision context", err)
 		}
@@ -473,7 +507,7 @@ func TestGeneratorRejectsPythonNameCollisions(t *testing.T) {
 		if err := registry.Register(class); err != nil {
 			t.Fatalf("Register(CollisionEnum) error = %v", err)
 		}
-		_, err := New().Generate([]*types.ClassInfo{class}, registry)
+		_, err := generateClasses([]*types.ClassInfo{class}, registry)
 		if err == nil || !strings.Contains(err.Error(), "CollisionEnum") || !strings.Contains(err.Error(), "None") || !strings.Contains(err.Error(), "None_") {
 			t.Fatalf("Generate() error = %v, want enum collision context", err)
 		}
@@ -499,7 +533,7 @@ func TestGeneratorRejectsClassNamesThatShadowModuleBindings(t *testing.T) {
 				t.Fatalf("Register(%s) error = %v", binding, err)
 			}
 
-			_, err := New().Generate([]*types.ClassInfo{class}, registry)
+			_, err := generateClasses([]*types.ClassInfo{class}, registry)
 			if err == nil {
 				t.Fatalf("Generate() unexpectedly accepted reserved module binding %q", binding)
 			}
@@ -523,7 +557,7 @@ func TestGeneratorRejectsInvalidPythonDeclarationNames(t *testing.T) {
 				t.Fatalf("Register(%s) error = %v", name, err)
 			}
 
-			_, err := New().Generate([]*types.ClassInfo{class}, registry)
+			_, err := generateClasses([]*types.ClassInfo{class}, registry)
 			if err == nil {
 				t.Fatalf("Generate() unexpectedly accepted Python declaration name %q", name)
 			}
@@ -550,7 +584,7 @@ func TestGeneratorAliasesJSONImportWhenClassIsNamedJSON(t *testing.T) {
 		t.Fatalf("Register(json) error = %v", err)
 	}
 
-	artifacts, err := New().Generate([]*types.ClassInfo{class}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{class}, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -586,7 +620,7 @@ func TestGeneratorAutoIncrementsNumericEnumsAndRejectsInvalidValues(t *testing.T
 		}
 	}
 
-	artifacts, err := New().Generate([]*types.ClassInfo{valid}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{valid}, registry)
 	if err != nil {
 		t.Fatalf("Generate(Numbered) error = %v", err)
 	}
@@ -597,7 +631,7 @@ func TestGeneratorAutoIncrementsNumericEnumsAndRejectsInvalidValues(t *testing.T
 		}
 	}
 
-	_, err = New().Generate([]*types.ClassInfo{invalid}, registry)
+	_, err = generateClasses([]*types.ClassInfo{invalid}, registry)
 	if err == nil || !strings.Contains(err.Error(), "Broken") || !strings.Contains(err.Error(), "Bad") || !strings.Contains(err.Error(), "Success") {
 		t.Fatalf("Generate(Broken) error = %v, want numeric enum context", err)
 	}
@@ -700,7 +734,7 @@ func TestGeneratorEmitsSpecialConverters(t *testing.T) {
 					t.Fatalf("Register(%s) error = %v", class.Name, err)
 				}
 			}
-			artifacts, err := New().Generate(test.classes, registry)
+			artifacts, err := generateClasses(test.classes, registry)
 			if err != nil {
 				t.Fatalf("Generate() error = %v", err)
 			}
@@ -733,7 +767,7 @@ func TestGeneratorSpecialFieldMethodsUseSafePythonNames(t *testing.T) {
 			t.Fatalf("Register(%s) error = %v", class.Name, err)
 		}
 	}
-	artifacts, err := New().Generate([]*types.ClassInfo{hexLocation, holder}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{hexLocation, holder}, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -773,7 +807,7 @@ func TestGeneratorRejectsUnsupportedClassConverter(t *testing.T) {
 	if err := registry.Register(class); err != nil {
 		t.Fatalf("Register(Holder) error = %v", err)
 	}
-	_, err := New().Generate([]*types.ClassInfo{class}, registry)
+	_, err := generateClasses([]*types.ClassInfo{class}, registry)
 	if err == nil {
 		t.Fatal("Generate() unexpectedly accepted an unsupported class converter")
 	}
@@ -825,7 +859,7 @@ func TestGeneratorRejectsUnsupportedSpecialFieldConverters(t *testing.T) {
 					t.Fatalf("Register(%s) error = %v", class.Name, err)
 				}
 			}
-			_, err := New().Generate([]*types.ClassInfo{holder}, registry)
+			_, err := generateClasses([]*types.ClassInfo{holder}, registry)
 			if err == nil {
 				t.Fatal("Generate() unexpectedly accepted unsupported special converter")
 			}
@@ -866,7 +900,7 @@ func TestGeneratorEmitsTBGEncounterPolymorphism(t *testing.T) {
 		}
 	}
 
-	artifacts, err := New().Generate(selected, registry)
+	artifacts, err := generateClasses(selected, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -899,7 +933,7 @@ func TestGeneratorEmitsTBGEncounterPolymorphism(t *testing.T) {
 		t.Errorf("Generate() mutated TBGEncounterDB.RewardUniqueIdByIndex JsonConverter to %q", got)
 	}
 
-	again, err := New().Generate([]*types.ClassInfo{base, battle, facility, random, treasure, holder}, registry)
+	again, err := generateClasses([]*types.ClassInfo{base, battle, facility, random, treasure, holder}, registry)
 	if err != nil {
 		t.Fatalf("second Generate() error = %v", err)
 	}
@@ -920,7 +954,7 @@ func TestPythonGeneratedModelsCompile(t *testing.T) {
 	if err := registry.Register(class); err != nil {
 		t.Fatalf("Register(SyntaxFixture) error = %v", err)
 	}
-	artifacts, err := New().Generate([]*types.ClassInfo{class}, registry)
+	artifacts, err := generateClasses([]*types.ClassInfo{class}, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -1128,7 +1162,7 @@ func runPythonModelScenario(t *testing.T, python string, classes []*types.ClassI
 			t.Fatalf("Register(%s) error = %v", class.Name, err)
 		}
 	}
-	artifacts, err := New().Generate(classes, registry)
+	artifacts, err := generateClasses(classes, registry)
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
@@ -1178,3 +1212,36 @@ func requirePythonSyntax(t *testing.T, source []byte) {
 }
 
 func stringPointer(value string) *string { return &value }
+
+func mapperFromRegistry(t *testing.T, registry *types.Registry) *Mapper {
+	t.Helper()
+	return NewMapper(mustSchema(t, registry.GetAllClasses(), registry))
+}
+
+func mustSchema(t *testing.T, classes []*types.ClassInfo, registry *types.Registry) *types.Schema {
+	t.Helper()
+	schema, err := types.BuildSchema(classes, registry)
+	if err != nil {
+		t.Fatalf("BuildSchema() error = %v", err)
+	}
+	return schema
+}
+
+func generateClasses(classes []*types.ClassInfo, registry *types.Registry) ([]generator.Artifact, error) {
+	schema, err := types.BuildSchema(classes, registry)
+	if err != nil {
+		return nil, err
+	}
+	return New().Generate(schema)
+}
+
+func artifactByPath(t *testing.T, artifacts []generator.Artifact, path string) string {
+	t.Helper()
+	for _, artifact := range artifacts {
+		if artifact.Path == path {
+			return string(artifact.Content)
+		}
+	}
+	t.Fatalf("artifact %q not found in %#v", path, artifacts)
+	return ""
+}

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/arisu-archive/bluearchive-togo/pkg/converter/backend"
+	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
 )
 
 func TestValidateArtifactsRejectsUnsafePaths(t *testing.T) {
@@ -27,7 +27,7 @@ func TestValidateArtifactsRejectsUnsafePaths(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			w := NewWriter(t.TempDir())
-			err := w.ValidateArtifacts([]backend.Artifact{{Path: tt.path, Content: []byte("x")}})
+			err := w.ValidateArtifacts([]generator.Artifact{{Path: tt.path, Content: []byte("x")}})
 			if err == nil {
 				t.Fatalf("ValidateArtifacts(%q) returned nil error", tt.path)
 			}
@@ -40,7 +40,7 @@ func TestWriteArtifactsValidatesEntireBatchBeforeWriting(t *testing.T) {
 
 	root := t.TempDir()
 	w := NewWriter(root)
-	err := w.WriteArtifacts([]backend.Artifact{
+	err := w.WriteArtifacts([]generator.Artifact{
 		{Path: "models.py", Content: []byte("valid")},
 		{Path: "../escape.py", Content: []byte("invalid")},
 	})
@@ -64,7 +64,7 @@ func TestWriteArtifactsRejectsExistingChildSymlinkBeforeWritingBatch(t *testing.
 	}
 
 	w := NewWriter(root)
-	err := w.WriteArtifacts([]backend.Artifact{
+	err := w.WriteArtifacts([]generator.Artifact{
 		{Path: "safe.txt", Content: []byte("safe")},
 		{Path: filepath.Join("linked", "escape.txt"), Content: []byte("escaped")},
 	})
@@ -110,7 +110,7 @@ func TestWriteArtifactsWritesNestedFiles(t *testing.T) {
 
 	root := t.TempDir()
 	w := NewWriter(root)
-	err := w.WriteArtifacts([]backend.Artifact{
+	err := w.WriteArtifacts([]generator.Artifact{
 		{Path: "python/models.py", Content: []byte("from __future__ import annotations\n")},
 	})
 	if err != nil {

@@ -1,45 +1,6 @@
 package converter
 
-import (
-	"fmt"
-	"strings"
-
-	"github.com/sirupsen/logrus"
-)
-
-// Target identifies a supported code-generation target.
-type Target string
-
-const (
-	// TargetGo generates Go code.
-	TargetGo Target = "go"
-	// TargetPython generates Python code.
-	TargetPython Target = "python"
-)
-
-// ParseTargets normalizes and validates requested generation targets.
-func ParseTargets(values []string) ([]Target, error) {
-	if len(values) == 0 {
-		return []Target{TargetGo}, nil
-	}
-
-	seen := make(map[Target]bool)
-	result := make([]Target, 0, 2)
-	for _, value := range values {
-		for _, raw := range strings.Split(value, ",") {
-			name := Target(strings.ToLower(strings.TrimSpace(raw)))
-			if name != TargetGo && name != TargetPython {
-				return nil, fmt.Errorf("unknown target %q", raw)
-			}
-			if !seen[name] {
-				seen[name] = true
-				result = append(result, name)
-			}
-		}
-	}
-
-	return result, nil
-}
+import "github.com/sirupsen/logrus"
 
 // Option is a functional option for configuring the Converter
 type Option func(*Converter)

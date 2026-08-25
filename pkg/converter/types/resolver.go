@@ -9,26 +9,42 @@ import (
 
 // Resolver handles type resolution and cross-reference discovery
 type Resolver struct {
-	registry          *Registry
-	namespaceMappings map[string]string
-	logger            *logrus.Logger
+	registry           *Registry
+	namespaceMappings  map[string]string
+	logger             *logrus.Logger
+	dependencyExpander DependencyExpander
 }
 
-// ClassDependencyHook is consulted during cross-reference discovery to pull
-// in classes that are not reachable via outgoing type references — most
-// commonly subclasses of an abstract base whose JsonConverter handler emits a
-// polymorphic wrapper. Returns FQN keys ("Namespace.Name", or ".Name" for the
-// global namespace) to add to the reachability queue. nil-safe; ignored when
-// unset. Set from pkg/converter/jsonconv at init time to avoid an import cycle.
-var ClassDependencyHook func(class *ClassInfo, registry *Registry) []string
+// DependencyExpander returns additional registry keys required by source
+// semantics that are not visible through ordinary type references.
+type DependencyExpander func(class *ClassInfo, registry *Registry) []string
+
+// ResolverOption configures a Resolver.
+type ResolverOption func(*Resolver)
+
+// WithDependencyExpander configures explicit cross-reference expansion.
+func WithDependencyExpander(expand DependencyExpander) ResolverOption {
+	return func(r *Resolver) {
+		r.dependencyExpander = expand
+	}
+}
 
 // NewResolver creates a new type resolver
-func NewResolver(registry *Registry, namespaceMappings map[string]string, logger *logrus.Logger) *Resolver {
-	return &Resolver{
+func NewResolver(
+	registry *Registry,
+	namespaceMappings map[string]string,
+	logger *logrus.Logger,
+	options ...ResolverOption,
+) *Resolver {
+	r := &Resolver{
 		registry:          registry,
 		namespaceMappings: namespaceMappings,
 		logger:            logger,
 	}
+	for _, option := range options {
+		option(r)
+	}
+	return r
 }
 
 // ResolveClasses filters classes by namespace and discovers cross-referenced types
@@ -105,8 +121,8 @@ func (r *Resolver) discoverCrossReferences(classes []*ClassInfo) []*ClassInfo {
 		referencedTypes := r.collectReferencedTypes(current)
 
 		// Per-converter dependency expansion (e.g. polymorphic wrapper subclasses).
-		if ClassDependencyHook != nil {
-			referencedTypes = append(referencedTypes, ClassDependencyHook(current, r.registry)...)
+		if r.dependencyExpander != nil {
+			referencedTypes = append(referencedTypes, r.dependencyExpander(current, r.registry)...)
 		}
 
 		// For each referenced type, check if it should be added
