@@ -21,6 +21,7 @@ type ClassInfo struct {
 	Name                       string
 	Namespace                  string
 	Usings                     []string
+	Attributes                 []string
 	BaseTypes                  []string
 	Fields                     []FieldInfo
 	Properties                 []PropertyInfo
@@ -43,6 +44,7 @@ type FieldInfo struct {
 	Name                      string
 	Type                      string
 	Tags                      []string
+	Attributes                []string
 	Modifiers                 []string
 	DeclOrder                 int
 	DefaultValue              *string // raw C# literal from [DefaultValue(...)]; nil if absent
@@ -71,6 +73,7 @@ type PropertyInfo struct {
 	Name                      string
 	Type                      string
 	Tags                      []string
+	Attributes                []string
 	Modifiers                 []string
 	DeclOrder                 int
 	HasGetter                 bool
@@ -318,6 +321,7 @@ func (r *Registry) mergeClasses(existing, incoming *ClassInfo) *ClassInfo {
 		MemoryPackGenerateType:     mpGenerateType,
 		MemoryPackUnions:           append(append([]MemoryPackUnion{}, existing.MemoryPackUnions...), incoming.MemoryPackUnions...),
 		MemoryPackCustomFormatters: append(append([]string{}, existing.MemoryPackCustomFormatters...), incoming.MemoryPackCustomFormatters...),
+		Attributes:                 append(append([]string{}, existing.Attributes...), incoming.Attributes...),
 	}
 
 	// Merge usings (deduplicated, preserving order)

@@ -3,7 +3,9 @@ package golang
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
 	"github.com/arisu-archive/bluearchive-togo/pkg/generator"
@@ -187,15 +189,23 @@ func newMemoryPackContext(
 }
 
 func (c *memoryPackContext) resolveBaseClass(decl *types.Declaration) (*types.Declaration, error) {
+	var resolvedBase *types.Declaration
 	for _, base := range decl.BaseTypes {
 		if base.Kind != types.TypeNamed {
-			continue
+			return nil, fmt.Errorf("unsupported base type %q", describeType(base))
 		}
 		if isMemoryPackFrameworkBase(base.Name) {
 			continue
 		}
 		if len(base.Arguments) > 0 {
-			continue
+			def, err := c.schema.LookupByNameWithUsings(base.Name, decl.Namespace, decl.Usings, c.namespaceMappings)
+			if err != nil {
+				return nil, fmt.Errorf("unresolved generic base type %q: %w", describeType(base), err)
+			}
+			if def.IsInterface {
+				continue
+			}
+			return nil, fmt.Errorf("unsupported generic base class %q", describeType(base))
 		}
 		def, err := c.schema.LookupByNameWithUsings(base.Name, decl.Namespace, decl.Usings, c.namespaceMappings)
 		if err != nil {
@@ -208,9 +218,9 @@ func (c *memoryPackContext) resolveBaseClass(decl *types.Declaration) (*types.De
 		if !ok {
 			return nil, fmt.Errorf("base class %s is not in selected schema", def.QualifiedName())
 		}
-		return baseDecl, nil
+		resolvedBase = baseDecl
 	}
-	return nil, nil
+	return resolvedBase, nil
 }
 
 func (c *memoryPackContext) isUnion(decl *types.Declaration) bool {
@@ -246,7 +256,7 @@ func (c *memoryPackContext) emitDeclaration(decl *types.Declaration) (string, er
 	)
 	switch {
 	case decl.IsEnum:
-		code, err = emitIntEnum(decl)
+		code, err = emitMemoryPackEnum(decl)
 	case decl.MemoryPackGenerateType == "Collection" || isKeyedCollection(decl) || isCollection(decl):
 		code, err = c.emitCollectionType(decl)
 	case c.isUnion(decl):
@@ -351,24 +361,99 @@ func (c *memoryPackContext) writeStructDef(
 	imports map[string]bool,
 ) error {
 	fmt.Fprintf(builder, "type %s struct {\n", structName)
+	usedFieldNames := make(map[string]bool, len(decl.Members)+1)
 	if baseDecl := c.baseClassByDecl[decl.QualifiedName()]; baseDecl != nil {
-		fmt.Fprintf(builder, "\t%s\n", c.embeddedStructName(baseDecl))
+		embedName := c.embeddedStructName(baseDecl)
+		usedFieldNames[embedName] = true
+		fmt.Fprintf(builder, "\t%s\n", embedName)
 	}
-	for _, member := range decl.Members {
+	fieldNames := assignMemoryPackFieldNames(decl.Members, usedFieldNames)
+	for i, member := range decl.Members {
 		goType, memberImports, err := c.mapType(member.Type, decl.Namespace, decl.Usings, decl.Name)
 		if err != nil {
 			return fmt.Errorf("member %q has type %q: %w", member.Name, describeType(member.Type), err)
 		}
 		addImports(imports, memberImports)
-		fieldName := toExportedName(member.Name)
 		jsonName := member.Name
 		if member.HasWireName {
 			jsonName = member.WireName
 		}
-		fmt.Fprintf(builder, "\t%s %s `json:\"%s\"`\n", fieldName, goType, jsonName)
+		fmt.Fprintf(builder, "\t%s %s `json:\"%s\"`\n", fieldNames[i], goType, jsonName)
 	}
 	builder.WriteString("}\n")
 	return nil
+}
+
+// assignMemoryPackFieldNames maps each C# member name to an exported, collision-free
+// Go struct field name. Naturally-exported names are reserved first so leading-underscore
+// private [MemoryPackInclude] fields (e.g., "_level") never rename a public "Level" field.
+func assignMemoryPackFieldNames(members []types.Member, reserved map[string]bool) []string {
+	used := make(map[string]bool, len(reserved)+len(members))
+	for k := range reserved {
+		used[k] = true
+	}
+	names := make([]string, len(members))
+	needsFallback := make([]bool, len(members))
+	for i, member := range members {
+		candidate := toExportedName(member.Name)
+		if isExportedGoIdentifier(candidate) && !used[candidate] {
+			used[candidate] = true
+			names[i] = candidate
+			continue
+		}
+		needsFallback[i] = true
+	}
+	for i, member := range members {
+		if !needsFallback[i] {
+			continue
+		}
+		base := normalizeExportedMemoryPackName(member.Name)
+		candidate := base
+		for suffix := 2; used[candidate]; suffix++ {
+			candidate = base + strconv.Itoa(suffix)
+		}
+		used[candidate] = true
+		names[i] = candidate
+	}
+	return names
+}
+
+func isExportedGoIdentifier(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if !unicode.IsUpper(r) {
+				return false
+			}
+			continue
+		}
+		if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeExportedMemoryPackName(raw string) string {
+	trimmed := strings.TrimLeft(raw, "_")
+	var clean strings.Builder
+	for _, r := range trimmed {
+		if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			clean.WriteRune(r)
+		}
+	}
+	s := clean.String()
+	if s == "" {
+		return "Field"
+	}
+	runes := []rune(s)
+	if unicode.IsLetter(runes[0]) {
+		runes[0] = unicode.ToUpper(runes[0])
+		return string(runes)
+	}
+	return "Field" + s
 }
 
 func (c *memoryPackContext) emitUnionsFile() (string, error) {
@@ -718,7 +803,10 @@ func isMemoryPackFrameworkBase(name string) bool {
 	switch short {
 	case "IMemoryPackable", "IMemoryPackFormatterRegister",
 		"IComparable", "IEquatable", "ICloneable", "IDisposable",
-		"IFormattable", "ISerializable":
+		"IFormattable", "ISerializable",
+		"IEnumerable", "IList", "ICollection", "IDictionary",
+		"IReadOnlyList", "IReadOnlyCollection", "IReadOnlyDictionary", "ISet",
+		"IObservable", "IObserver", "IProgress":
 		return true
 	default:
 		return false

@@ -9,8 +9,14 @@ import (
 )
 
 func emitIntEnum(declaration *types.Declaration) (*emittedCode, error) {
-	baseType := goEnumUnderlyingType(declaration)
+	return emitIntEnumWithBaseType(declaration, goLegacyEnumUnderlyingType(declaration))
+}
 
+func emitMemoryPackEnum(declaration *types.Declaration) (*emittedCode, error) {
+	return emitIntEnumWithBaseType(declaration, goMemoryPackEnumUnderlyingType(declaration))
+}
+
+func emitIntEnumWithBaseType(declaration *types.Declaration, baseType string) (*emittedCode, error) {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "type %s %s\n", declaration.Name, baseType)
 	if len(declaration.EnumValues) == 0 {
@@ -52,7 +58,27 @@ func emitIntEnum(declaration *types.Declaration) (*emittedCode, error) {
 	return &emittedCode{code: builder.String()}, nil
 }
 
-func goEnumUnderlyingType(declaration *types.Declaration) string {
+// goLegacyEnumUnderlyingType preserves legacy --target go enum underlying types
+// (defaulting to int32 unless an explicit BaseTypes entry was manually supplied).
+func goLegacyEnumUnderlyingType(declaration *types.Declaration) string {
+	if len(declaration.BaseTypes) > 0 && declaration.BaseTypes[0].Kind == types.TypeNamed {
+		switch declaration.BaseTypes[0].Name {
+		case "byte":
+			return "byte"
+		case "short":
+			return "int16"
+		case "int":
+			return "int32"
+		case "long":
+			return "int64"
+		}
+	}
+	return "int32"
+}
+
+// goMemoryPackEnumUnderlyingType maps C# enum underlying integral types to exact
+// fixed-width Go wire types for go-memorypack.
+func goMemoryPackEnumUnderlyingType(declaration *types.Declaration) string {
 	raw := strings.TrimSpace(declaration.EnumUnderlyingType)
 	if raw == "" && len(declaration.BaseTypes) > 0 && declaration.BaseTypes[0].Kind == types.TypeNamed {
 		raw = declaration.BaseTypes[0].Name

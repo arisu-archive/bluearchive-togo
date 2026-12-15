@@ -172,9 +172,13 @@ func BuildSchemaWithOptions(classes []*ClassInfo, registry *Registry, options ..
 		selectedClasses[key] = class
 	}
 
-	var unmanaged map[string]bool
+	var (
+		unmanaged            map[string]bool
+		customFormatterAttrs map[string]bool
+	)
 	if cfg.memoryPack {
-		unmanaged = computeUnmanagedStructs(registry, cfg.namespaceMappings)
+		customFormatterAttrs = collectCustomFormatterAttributeTypes(registry, cfg.namespaceMappings)
+		unmanaged = computeUnmanagedStructs(registry, cfg.namespaceMappings, customFormatterAttrs)
 	}
 
 	declarations := make(map[string]*Declaration, len(classes))
@@ -185,7 +189,7 @@ func BuildSchemaWithOptions(classes []*ClassInfo, registry *Registry, options ..
 			err         error
 		)
 		if cfg.memoryPack {
-			declaration, err = normalizeMemoryPackDeclaration(class, registry, selected, unmanaged[key], cfg.namespaceMappings)
+			declaration, err = normalizeMemoryPackDeclaration(class, registry, selected, unmanaged[key], cfg.namespaceMappings, customFormatterAttrs)
 		} else {
 			declaration, err = normalizeDeclaration(class)
 		}
@@ -494,6 +498,7 @@ type memoryPackRawMember struct {
 	hasOrder        bool
 	order           int
 	customFormatter string
+	attributes      []string
 }
 
 func normalizeMemoryPackDeclaration(
@@ -502,6 +507,7 @@ func normalizeMemoryPackDeclaration(
 	selected map[string]struct{},
 	isUnmanaged bool,
 	namespaceMappings map[string]string,
+	customFormatterAttrs map[string]bool,
 ) (*Declaration, error) {
 	if !class.IsEnum {
 		if len(class.MemoryPackCustomFormatters) > 0 {
@@ -509,6 +515,13 @@ func normalizeMemoryPackDeclaration(
 				"normalize class %s: unsupported MemoryPack custom formatter %q",
 				qualifiedClassName(class),
 				class.MemoryPackCustomFormatters[0],
+			)
+		}
+		if attrName, ok := findCustomFormatterAttribute(class.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
+			return nil, fmt.Errorf(
+				"normalize class %s: unsupported MemoryPack custom formatter attribute %q",
+				qualifiedClassName(class),
+				attrName,
 			)
 		}
 		if class.MemoryPackGenerateType != "" &&
@@ -594,6 +607,14 @@ func normalizeMemoryPackDeclaration(
 				qualifiedClassName(class),
 				raw.name,
 				raw.customFormatter,
+			)
+		}
+		if attrName, ok := findCustomFormatterAttribute(raw.attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
+			return nil, fmt.Errorf(
+				"normalize member %s.%s: unsupported MemoryPack custom formatter attribute %q",
+				qualifiedClassName(class),
+				raw.name,
+				attrName,
 			)
 		}
 		expression, err := ParseTypeExpr(raw.sourceType)
@@ -682,6 +703,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 					hasOrder:        hasOrder,
 					order:           order,
 					customFormatter: formatter,
+					attributes:      append(append([]string(nil), field.Attributes...), prop.Attributes...),
 				})
 				continue
 			}
@@ -695,6 +717,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 					hasOrder:        field.HasMemoryPackOrder,
 					order:           field.MemoryPackOrder,
 					customFormatter: field.MemoryPackCustomFormatter,
+					attributes:      append([]string(nil), field.Attributes...),
 				})
 			}
 			continue
@@ -714,6 +737,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 			hasOrder:        field.HasMemoryPackOrder,
 			order:           field.MemoryPackOrder,
 			customFormatter: field.MemoryPackCustomFormatter,
+			attributes:      append([]string(nil), field.Attributes...),
 		})
 	}
 
@@ -738,6 +762,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 				hasOrder:        prop.HasMemoryPackOrder,
 				order:           prop.MemoryPackOrder,
 				customFormatter: prop.MemoryPackCustomFormatter,
+				attributes:      append([]string(nil), prop.Attributes...),
 			})
 		}
 	}
@@ -776,7 +801,7 @@ func isMemoryPackVisible(modifiers []string, mpInclude bool) bool {
 	return false
 }
 
-func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]string) map[string]bool {
+func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]string, customFormatterAttrs map[string]bool) map[string]bool {
 	memo := make(map[string]bool)
 	visiting := make(map[string]bool)
 
@@ -832,12 +857,21 @@ func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]st
 			result = false
 		}
 		if result {
+			if _, ok := findCustomFormatterAttribute(class.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
+				result = false
+			}
+		}
+		if result {
 			for _, field := range class.Fields {
 				if isNonInstanceMember(field.Modifiers) {
 					continue
 				}
 				if field.MemoryPackIgnore || field.MemoryPackInclude ||
 					field.HasMemoryPackOrder || field.MemoryPackCustomFormatter != "" {
+					result = false
+					break
+				}
+				if _, ok := findCustomFormatterAttribute(field.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
 					result = false
 					break
 				}
@@ -855,6 +889,10 @@ func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]st
 				}
 				if prop.MemoryPackIgnore || prop.MemoryPackInclude ||
 					prop.HasMemoryPackOrder || prop.MemoryPackCustomFormatter != "" {
+					result = false
+					break
+				}
+				if _, ok := findCustomFormatterAttribute(prop.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
 					result = false
 					break
 				}
@@ -890,6 +928,92 @@ func isUnmanagedPrimitiveType(name string) bool {
 	default:
 		return false
 	}
+}
+
+// collectCustomFormatterAttributeTypes finds all parsed C# attribute classes that
+// directly or transitively inherit from MemoryPackCustomFormatterAttribute<...>.
+func collectCustomFormatterAttributeTypes(registry *Registry, namespaceMappings map[string]string) map[string]bool {
+	memo := make(map[string]bool)
+	visiting := make(map[string]bool)
+
+	var isCustomFormatterAttrClass func(class *ClassInfo) bool
+	isCustomFormatterAttrClass = func(class *ClassInfo) bool {
+		if class == nil || class.IsEnum || class.IsInterface || class.IsStruct {
+			return false
+		}
+		key := qualifiedClassName(class)
+		if res, ok := memo[key]; ok {
+			return res
+		}
+		if visiting[key] {
+			return false
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
+
+		result := false
+		for _, rawBase := range class.BaseTypes {
+			expr, err := ParseTypeExpr(rawBase)
+			if err != nil || expr.Kind != TypeNamed {
+				continue
+			}
+			short := expr.Name
+			if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+				short = short[idx+1:]
+			}
+			if short == "MemoryPackCustomFormatterAttribute" {
+				result = true
+				break
+			}
+			if target, ok := resolveUnionTarget(registry, expr.Name, class.Namespace, class.Usings, namespaceMappings); ok {
+				if isCustomFormatterAttrClass(target) {
+					result = true
+					break
+				}
+			}
+		}
+		memo[key] = result
+		return result
+	}
+
+	out := make(map[string]bool)
+	for _, class := range registry.GetAllClasses() {
+		if isCustomFormatterAttrClass(class) {
+			out[qualifiedClassName(class)] = true
+		}
+	}
+	return out
+}
+
+func findCustomFormatterAttribute(
+	attrs []string,
+	currentNamespace string,
+	usings []string,
+	registry *Registry,
+	namespaceMappings map[string]string,
+	customFormatterAttrs map[string]bool,
+) (string, bool) {
+	if len(attrs) == 0 || len(customFormatterAttrs) == 0 {
+		return "", false
+	}
+	for _, rawAttr := range attrs {
+		attr := strings.TrimSpace(rawAttr)
+		if attr == "" {
+			continue
+		}
+		candidates := []string{attr}
+		if !strings.HasSuffix(attr, "Attribute") {
+			candidates = append(candidates, attr+"Attribute")
+		}
+		for _, candidate := range candidates {
+			if target, ok := resolveUnionTarget(registry, candidate, currentNamespace, usings, namespaceMappings); ok {
+				if customFormatterAttrs[qualifiedClassName(target)] {
+					return rawAttr, true
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 func effectiveWireName(name string, modifiers []string, explicit *string) *string {

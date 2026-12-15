@@ -190,6 +190,7 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 		}
 	}
 	class.MemoryPackCustomFormatters = p.extractCustomFormatterAttributes(node, source)
+	class.Attributes = p.extractAttributeNames(node, source)
 
 	// For enums, extract underlying type (if any) and enum members
 	if isEnum {
@@ -315,6 +316,7 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 	if formatters := p.extractCustomFormatterAttributes(node, source); len(formatters) > 0 {
 		mpCustomFormatter = formatters[0]
 	}
+	fieldAttrs := p.extractAttributeNames(node, source)
 
 	// Include non-public fields if they have [JsonProperty]
 	// This matches Newtonsoft.Json behavior where a private field annotated with [JsonProperty]
@@ -446,6 +448,7 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 				Name:                      fieldName,
 				Type:                      fieldType,
 				Tags:                      tags,
+				Attributes:                append([]string(nil), fieldAttrs...),
 				Modifiers:                 modifiers,
 				DeclOrder:                 order,
 				DefaultValue:              defaultValue,
@@ -476,6 +479,7 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 	if formatters := p.extractCustomFormatterAttributes(node, source); len(formatters) > 0 {
 		mpCustomFormatter = formatters[0]
 	}
+	propAttrs := p.extractAttributeNames(node, source)
 
 	// Include non-public properties if they have [JsonProperty] or [MemoryPackInclude]
 	hasJsonProperty := p.hasExactAttribute(node, source, "JsonProperty")
@@ -574,6 +578,7 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 		Name:                      propName,
 		Type:                      propType,
 		Tags:                      tags,
+		Attributes:                propAttrs,
 		Modifiers:                 modifiers,
 		DeclOrder:                 order,
 		HasGetter:                 hasGetter,
@@ -759,6 +764,17 @@ func (p *Parser) extractMemoryPackOrder(node *sitter.Node, source []byte) (bool,
 		return true, 0
 	}
 	return true, n
+}
+
+// extractAttributeNames returns all attribute names attached to node.
+func (p *Parser) extractAttributeNames(node *sitter.Node, source []byte) []string {
+	var names []string
+	for _, listNode := range p.attributeListsForNode(node) {
+		for _, attr := range p.attributesInList(listNode, source) {
+			names = append(names, attr.name)
+		}
+	}
+	return names
 }
 
 // extractCustomFormatterAttributes returns non-generated MemoryPack custom formatter
