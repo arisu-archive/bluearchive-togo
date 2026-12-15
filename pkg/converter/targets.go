@@ -16,11 +16,14 @@ const (
 	TargetGo Target = "go"
 	// TargetPython generates Python code.
 	TargetPython Target = "python"
+	// TargetGoMemoryPack generates strongly-typed Go MemoryPack DAO code.
+	TargetGoMemoryPack Target = "go-memorypack"
 )
 
 type targetSpec struct {
 	name               Target
 	requiresModulePath bool
+	memoryPackMode     bool
 	newGenerator       func(*Converter) outputGenerator
 	resolutionMappings func(*Converter) map[string]string
 }
@@ -47,6 +50,23 @@ var targetCatalog = []targetSpec{
 		newGenerator: func(*Converter) outputGenerator {
 			return python.New()
 		},
+	},
+	{
+		name:               TargetGoMemoryPack,
+		requiresModulePath: true,
+		memoryPackMode:     true,
+		newGenerator: func(c *Converter) outputGenerator {
+			packageName := c.derivePackageName()
+			c.logger.Infof("Using Go package name: %s", packageName)
+			return golang.NewMemoryPack(golang.Config{
+				PackageName:       packageName,
+				NamespaceMappings: c.namespaceMappings,
+				ImportAliases:     c.importAliases,
+				OmitEmpty:         c.omitEmpty,
+				OmitZero:          c.omitZero,
+			})
+		},
+		resolutionMappings: func(c *Converter) map[string]string { return c.namespaceMappings },
 	},
 }
 

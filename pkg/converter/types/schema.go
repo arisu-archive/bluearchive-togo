@@ -12,6 +12,7 @@ const tbgRewardFieldName = "RewardUniqueIdByIndex"
 // Schema is the normalized, target-neutral input consumed by generators.
 type Schema struct {
 	Declarations []*Declaration
+	Roots        []string
 	definitions  map[string]*TypeDefinition
 }
 
@@ -21,9 +22,15 @@ type TypeDefinition struct {
 	Namespace              string
 	IsInterface            bool
 	IsEnum                 bool
+	IsStruct               bool
+	IsFlags                bool
+	IsUnmanaged            bool
+	EnumUnderlyingType     string
 	IsAbstract             bool
 	IsCollectionSubclass   bool
 	HasSerializableMembers bool
+	IsMemoryPackable       bool
+	IsMemoryPackUnion      bool
 	Converter              ConverterKind
 	EnumValues             []EnumValue
 }
@@ -36,18 +43,34 @@ func (d *TypeDefinition) QualifiedName() string {
 	return d.Namespace + "." + d.Name
 }
 
+// MemoryPackUnionSpec describes one normalized [MemoryPackUnion(tag, typeof(Sub))] entry.
+type MemoryPackUnionSpec struct {
+	Tag           uint16
+	QualifiedName string
+	ClassName     string
+	IsAbstract    bool
+}
+
 // Declaration is one normalized C# type declaration.
 type Declaration struct {
-	Name        string
-	Namespace   string
-	BaseTypes   []TypeExpr
-	Members     []Member
-	EnumValues  []EnumValue
-	IsInterface bool
-	IsEnum      bool
-	IsAbstract  bool
-	Converter   ConverterKind
-	Polymorphic *PolymorphicSpec
+	Name                   string
+	Namespace              string
+	Usings                 []string
+	BaseTypes              []TypeExpr
+	Members                []Member
+	EnumValues             []EnumValue
+	IsInterface            bool
+	IsEnum                 bool
+	IsStruct               bool
+	IsFlags                bool
+	IsUnmanaged            bool
+	EnumUnderlyingType     string
+	IsAbstract             bool
+	IsMemoryPackable       bool
+	MemoryPackGenerateType string
+	MemoryPackUnions       []MemoryPackUnionSpec
+	Converter              ConverterKind
+	Polymorphic            *PolymorphicSpec
 }
 
 // QualifiedName returns the declaration's registry key.
@@ -71,6 +94,40 @@ type Member struct {
 	OmitNull        bool
 	OmitDefault     bool
 	PopulateDefault bool
+	IsGetOnly       bool
+	JsonIgnore      bool
+}
+
+// SchemaOption configures BuildSchemaWithOptions.
+type SchemaOption func(*schemaBuildConfig)
+
+type schemaBuildConfig struct {
+	memoryPack        bool
+	roots             []string
+	namespaceMappings map[string]string
+}
+
+// WithMemoryPackSchema enables MemoryPack member ordering, backing-field
+// interleaving, union normalization, and transitive unmanaged struct classification.
+func WithMemoryPackSchema() SchemaOption {
+	return func(c *schemaBuildConfig) {
+		c.memoryPack = true
+	}
+}
+
+// WithSchemaRoots records the requested root C# type names on the built Schema.
+func WithSchemaRoots(roots []string) SchemaOption {
+	return func(c *schemaBuildConfig) {
+		c.roots = append([]string(nil), roots...)
+	}
+}
+
+// WithSchemaNamespaceMappings supplies mapped external namespaces for lookup
+// disambiguation during schema normalization.
+func WithSchemaNamespaceMappings(mappings map[string]string) SchemaOption {
+	return func(c *schemaBuildConfig) {
+		c.namespaceMappings = mappings
+	}
 }
 
 // PolymorphicSpec describes discriminator-based subtype selection.
@@ -86,11 +143,22 @@ type PolymorphicCase struct {
 
 // BuildSchema normalizes selected parser metadata without mutating it.
 func BuildSchema(classes []*ClassInfo, registry *Registry) (*Schema, error) {
+	return BuildSchemaWithOptions(classes, registry)
+}
+
+// BuildSchemaWithOptions normalizes selected parser metadata using target-aware options.
+func BuildSchemaWithOptions(classes []*ClassInfo, registry *Registry, options ...SchemaOption) (*Schema, error) {
 	if registry == nil {
 		return nil, fmt.Errorf("build schema: registry is nil")
 	}
+	var cfg schemaBuildConfig
+	for _, option := range options {
+		if option != nil {
+			option(&cfg)
+		}
+	}
 
-	declarations := make(map[string]*Declaration, len(classes))
+	selectedClasses := make(map[string]*ClassInfo, len(classes))
 	selected := make(map[string]struct{}, len(classes))
 	for i, class := range classes {
 		if class == nil {
@@ -101,23 +169,43 @@ func BuildSchema(classes []*ClassInfo, registry *Registry) (*Schema, error) {
 			return nil, fmt.Errorf("build schema: duplicate selected class %s", key)
 		}
 		selected[key] = struct{}{}
+		selectedClasses[key] = class
+	}
 
-		declaration, err := normalizeDeclaration(class)
+	var unmanaged map[string]bool
+	if cfg.memoryPack {
+		unmanaged = computeUnmanagedStructs(registry, cfg.namespaceMappings)
+	}
+
+	declarations := make(map[string]*Declaration, len(classes))
+	for _, class := range classes {
+		key := qualifiedClassName(class)
+		var (
+			declaration *Declaration
+			err         error
+		)
+		if cfg.memoryPack {
+			declaration, err = normalizeMemoryPackDeclaration(class, registry, selected, unmanaged[key], cfg.namespaceMappings)
+		} else {
+			declaration, err = normalizeDeclaration(class)
+		}
 		if err != nil {
 			return nil, err
 		}
 		declarations[key] = declaration
 	}
 
-	for key, declaration := range declarations {
-		if declaration.Converter != ConverterTBGEncounterDB {
-			continue
+	if !cfg.memoryPack {
+		for key, declaration := range declarations {
+			if declaration.Converter != ConverterTBGEncounterDB {
+				continue
+			}
+			declaration.Polymorphic = buildPolymorphicSpec(declaration, registry, selected)
+			if declaration.Polymorphic != nil && len(declaration.Polymorphic.Cases) == 0 {
+				declaration.Polymorphic = nil
+			}
+			declarations[key] = declaration
 		}
-		declaration.Polymorphic = buildPolymorphicSpec(declaration, registry, selected)
-		if declaration.Polymorphic != nil && len(declaration.Polymorphic.Cases) == 0 {
-			declaration.Polymorphic = nil
-		}
-		declarations[key] = declaration
 	}
 
 	ordered, err := orderDeclarations(declarations, registry)
@@ -132,20 +220,46 @@ func BuildSchema(classes []*ClassInfo, registry *Registry) (*Schema, error) {
 			// affect generation. Selected declarations were validated above.
 			converter = ConverterNone
 		}
+		key := qualifiedClassName(class)
 		definition := &TypeDefinition{
 			Name:                   class.Name,
 			Namespace:              class.Namespace,
 			IsInterface:            class.IsInterface,
 			IsEnum:                 class.IsEnum,
+			IsStruct:               class.IsStruct,
+			IsFlags:                class.IsFlags,
+			IsUnmanaged:            unmanaged[key],
+			EnumUnderlyingType:     class.EnumUnderlyingType,
 			IsAbstract:             class.IsAbstract,
 			IsCollectionSubclass:   class.IsCollectionSubclass(),
 			HasSerializableMembers: class.HasSerializableMembers(),
+			IsMemoryPackable:       class.IsMemoryPackable,
+			IsMemoryPackUnion:      len(class.MemoryPackUnions) > 0,
 			Converter:              converter,
 			EnumValues:             append([]EnumValue(nil), class.EnumValues...),
 		}
 		definitions[definition.QualifiedName()] = definition
 	}
-	return &Schema{Declarations: ordered, definitions: definitions}, nil
+
+	resolvedRoots := make([]string, 0, len(cfg.roots))
+	for _, rawRoot := range cfg.roots {
+		root := strings.TrimSpace(rawRoot)
+		if root == "" {
+			continue
+		}
+		if target, ok := registry.Lookup(root); ok {
+			resolvedRoots = append(resolvedRoots, qualifiedClassName(target))
+			continue
+		}
+		if !strings.Contains(root, ".") {
+			if target, ok := registry.Lookup("." + root); ok {
+				resolvedRoots = append(resolvedRoots, qualifiedClassName(target))
+				continue
+			}
+		}
+		return nil, fmt.Errorf("build schema: root type %q not found in registry", root)
+	}
+	return &Schema{Declarations: ordered, Roots: resolvedRoots, definitions: definitions}, nil
 }
 
 // Lookup returns normalized metadata for a fully qualified type name.
@@ -177,6 +291,17 @@ func (s *Schema) LookupByNameWithMappings(
 	currentNamespace string,
 	namespaceMappings map[string]string,
 ) (*TypeDefinition, error) {
+	return s.LookupByNameWithUsings(name, currentNamespace, nil, namespaceMappings)
+}
+
+// LookupByNameWithUsings resolves a contextual name honoring C# using directives
+// before falling back to global namespace and cross-namespace search.
+func (s *Schema) LookupByNameWithUsings(
+	name string,
+	currentNamespace string,
+	usings []string,
+	namespaceMappings map[string]string,
+) (*TypeDefinition, error) {
 	if definition, ok := s.Lookup(name); ok {
 		return definition, nil
 	}
@@ -188,6 +313,46 @@ func (s *Schema) LookupByNameWithMappings(
 	for _, candidate := range []string{
 		qualifiedTypeName(currentNamespace, name),
 		qualifiedTypeName(currentNamespace, normalizedName),
+	} {
+		if currentNamespace != "" {
+			if definition, ok := s.Lookup(candidate); ok {
+				return definition, nil
+			}
+		}
+	}
+	if len(usings) > 0 {
+		seen := make(map[string]bool)
+		usingMatches := make([]*TypeDefinition, 0, 1)
+		for _, ns := range usings {
+			for _, candidate := range []string{
+				qualifiedTypeName(ns, name),
+				qualifiedTypeName(ns, normalizedName),
+			} {
+				if seen[candidate] {
+					continue
+				}
+				if definition, ok := s.Lookup(candidate); ok {
+					seen[candidate] = true
+					usingMatches = append(usingMatches, definition)
+				}
+			}
+		}
+		if len(usingMatches) == 1 {
+			return usingMatches[0], nil
+		}
+		if len(usingMatches) > 1 && len(namespaceMappings) > 0 {
+			mapped := make([]*TypeDefinition, 0, len(usingMatches))
+			for _, match := range usingMatches {
+				if _, ok := namespaceMappings[match.Namespace]; ok {
+					mapped = append(mapped, match)
+				}
+			}
+			if len(mapped) == 1 {
+				return mapped[0], nil
+			}
+		}
+	}
+	for _, candidate := range []string{
 		qualifiedTypeName("", name),
 		qualifiedTypeName("", normalizedName),
 	} {
@@ -264,7 +429,7 @@ func normalizeDeclaration(class *ClassInfo) (*Declaration, error) {
 
 	members := make([]Member, 0, len(class.Fields)+len(class.Properties))
 	for _, field := range class.Fields {
-		if !isSerializableMember(field.Modifiers, field.Tags) {
+		if field.JsonIgnore || field.IsBackingField || !isSerializableMember(field.Modifiers, field.Tags) {
 			continue
 		}
 		member, err := normalizeMember(
@@ -283,7 +448,7 @@ func normalizeDeclaration(class *ClassInfo) (*Declaration, error) {
 		members = append(members, member)
 	}
 	for _, property := range class.Properties {
-		if !property.HasGetter || !isSerializableMember(property.Modifiers, property.Tags) {
+		if property.JsonIgnore || !property.HasGetter || !isSerializableMember(property.Modifiers, property.Tags) {
 			continue
 		}
 		member, err := normalizeMember(
@@ -303,16 +468,428 @@ func normalizeDeclaration(class *ClassInfo) (*Declaration, error) {
 	}
 
 	return &Declaration{
-		Name:        class.Name,
-		Namespace:   class.Namespace,
-		BaseTypes:   bases,
-		Members:     members,
-		EnumValues:  append([]EnumValue(nil), class.EnumValues...),
-		IsInterface: class.IsInterface,
-		IsEnum:      class.IsEnum,
-		IsAbstract:  class.IsAbstract,
-		Converter:   converter,
+		Name:               class.Name,
+		Namespace:          class.Namespace,
+		Usings:             append([]string(nil), class.Usings...),
+		BaseTypes:          bases,
+		Members:            members,
+		EnumValues:         append([]EnumValue(nil), class.EnumValues...),
+		IsInterface:        class.IsInterface,
+		IsEnum:             class.IsEnum,
+		IsStruct:           class.IsStruct,
+		IsFlags:            class.IsFlags,
+		EnumUnderlyingType: class.EnumUnderlyingType,
+		IsAbstract:         class.IsAbstract,
+		Converter:          converter,
 	}, nil
+}
+
+type memoryPackRawMember struct {
+	name            string
+	sourceType      string
+	declOrder       int
+	isGetOnly       bool
+	jsonIgnore      bool
+	explicitWire    *string
+	hasOrder        bool
+	order           int
+	customFormatter string
+}
+
+func normalizeMemoryPackDeclaration(
+	class *ClassInfo,
+	registry *Registry,
+	selected map[string]struct{},
+	isUnmanaged bool,
+	namespaceMappings map[string]string,
+) (*Declaration, error) {
+	if !class.IsEnum {
+		if len(class.MemoryPackCustomFormatters) > 0 {
+			return nil, fmt.Errorf(
+				"normalize class %s: unsupported MemoryPack custom formatter %q",
+				qualifiedClassName(class),
+				class.MemoryPackCustomFormatters[0],
+			)
+		}
+		if class.MemoryPackGenerateType != "" &&
+			class.MemoryPackGenerateType != "Object" &&
+			class.MemoryPackGenerateType != "Collection" {
+			return nil, fmt.Errorf(
+				"normalize class %s: unsupported MemoryPack GenerateType.%s",
+				qualifiedClassName(class),
+				class.MemoryPackGenerateType,
+			)
+		}
+	}
+
+	bases := make([]TypeExpr, 0, len(class.BaseTypes))
+	for _, raw := range class.BaseTypes {
+		base, err := ParseTypeExpr(raw)
+		if err != nil {
+			return nil, fmt.Errorf("normalize class %s base %q: %w", qualifiedClassName(class), raw, err)
+		}
+		bases = append(bases, base)
+	}
+
+	var unions []MemoryPackUnionSpec
+	if len(class.MemoryPackUnions) > 0 {
+		seenTags := make(map[uint16]string, len(class.MemoryPackUnions))
+		unions = make([]MemoryPackUnionSpec, 0, len(class.MemoryPackUnions))
+		for _, union := range class.MemoryPackUnions {
+			if prev, dup := seenTags[union.Tag]; dup {
+				return nil, fmt.Errorf(
+					"normalize class %s: duplicate [MemoryPackUnion] tag %d (%s and %s)",
+					qualifiedClassName(class),
+					union.Tag,
+					prev,
+					union.Type,
+				)
+			}
+			target, ok := resolveUnionTarget(registry, union.Type, class.Namespace, class.Usings, namespaceMappings)
+			if !ok {
+				return nil, fmt.Errorf(
+					"normalize class %s: unresolved [MemoryPackUnion(%d, typeof(%s))] target",
+					qualifiedClassName(class),
+					union.Tag,
+					union.Type,
+				)
+			}
+			targetKey := qualifiedClassName(target)
+			if _, inSelected := selected[targetKey]; !inSelected {
+				return nil, fmt.Errorf(
+					"normalize class %s: [MemoryPackUnion(%d, typeof(%s))] target %s is not selected",
+					qualifiedClassName(class),
+					union.Tag,
+					union.Type,
+					targetKey,
+				)
+			}
+			seenTags[union.Tag] = targetKey
+			unions = append(unions, MemoryPackUnionSpec{
+				Tag:           union.Tag,
+				QualifiedName: targetKey,
+				ClassName:     target.Name,
+				IsAbstract:    target.IsAbstract,
+			})
+		}
+		sort.Slice(unions, func(i, j int) bool {
+			return unions[i].Tag < unions[j].Tag
+		})
+	}
+
+	rawMembers := collectMemoryPackRawMembers(class, isUnmanaged)
+	members := make([]Member, 0, len(rawMembers))
+	for _, raw := range rawMembers {
+		if raw.hasOrder {
+			return nil, fmt.Errorf(
+				"normalize member %s.%s: unsupported [MemoryPackOrder(%d)]",
+				qualifiedClassName(class),
+				raw.name,
+				raw.order,
+			)
+		}
+		if raw.customFormatter != "" {
+			return nil, fmt.Errorf(
+				"normalize member %s.%s: unsupported MemoryPack custom formatter %q",
+				qualifiedClassName(class),
+				raw.name,
+				raw.customFormatter,
+			)
+		}
+		expression, err := ParseTypeExpr(raw.sourceType)
+		if err != nil {
+			return nil, fmt.Errorf("normalize member %s.%s type %q: %w", qualifiedClassName(class), raw.name, raw.sourceType, err)
+		}
+		member := Member{
+			Name:       raw.name,
+			SourceType: raw.sourceType,
+			WireName:   raw.name,
+			Type:       expression,
+			IsGetOnly:  raw.isGetOnly,
+			JsonIgnore: raw.jsonIgnore,
+		}
+		if raw.explicitWire != nil {
+			member.WireName = *raw.explicitWire
+			member.HasWireName = true
+		}
+		members = append(members, member)
+	}
+
+	return &Declaration{
+		Name:                   class.Name,
+		Namespace:              class.Namespace,
+		Usings:                 append([]string(nil), class.Usings...),
+		BaseTypes:              bases,
+		Members:                members,
+		EnumValues:             append([]EnumValue(nil), class.EnumValues...),
+		IsInterface:            class.IsInterface,
+		IsEnum:                 class.IsEnum,
+		IsStruct:               class.IsStruct,
+		IsFlags:                class.IsFlags,
+		IsUnmanaged:            isUnmanaged,
+		EnumUnderlyingType:     class.EnumUnderlyingType,
+		IsAbstract:             class.IsAbstract,
+		IsMemoryPackable:       class.IsMemoryPackable,
+		MemoryPackGenerateType: class.MemoryPackGenerateType,
+		MemoryPackUnions:       unions,
+	}, nil
+}
+
+// collectMemoryPackRawMembers returns the MemoryPack-serialized members of class
+// in interleaved Il2Cpp declaration order (placing backing-field properties at
+// their backing field's position, retaining serializable get-only properties on
+// managed types, and excluding computed properties on unmanaged structs).
+func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPackRawMember {
+	if class == nil || class.IsEnum {
+		return nil
+	}
+	propsByName := make(map[string]PropertyInfo, len(class.Properties))
+	for _, prop := range class.Properties {
+		propsByName[prop.Name] = prop
+	}
+	consumedProps := make(map[string]bool, len(class.Properties))
+	members := make([]memoryPackRawMember, 0, len(class.Fields)+len(class.Properties))
+
+	for _, field := range class.Fields {
+		if isNonInstanceMember(field.Modifiers) {
+			continue
+		}
+		if field.IsBackingField {
+			if prop, ok := propsByName[field.BackingPropertyName]; ok {
+				consumedProps[prop.Name] = true
+				if field.MemoryPackIgnore || prop.MemoryPackIgnore || !prop.HasGetter {
+					continue
+				}
+				if !isMemoryPackVisible(prop.Modifiers, prop.MemoryPackInclude || field.MemoryPackInclude) {
+					continue
+				}
+				hasOrder := field.HasMemoryPackOrder || prop.HasMemoryPackOrder
+				order := prop.MemoryPackOrder
+				if field.HasMemoryPackOrder {
+					order = field.MemoryPackOrder
+				}
+				formatter := prop.MemoryPackCustomFormatter
+				if formatter == "" {
+					formatter = field.MemoryPackCustomFormatter
+				}
+				members = append(members, memoryPackRawMember{
+					name:            prop.Name,
+					sourceType:      prop.Type,
+					declOrder:       field.DeclOrder,
+					isGetOnly:       !prop.HasSetter,
+					jsonIgnore:      prop.JsonIgnore,
+					explicitWire:    prop.JsonName,
+					hasOrder:        hasOrder,
+					order:           order,
+					customFormatter: formatter,
+				})
+				continue
+			}
+			if !field.MemoryPackIgnore && field.MemoryPackInclude {
+				members = append(members, memoryPackRawMember{
+					name:            field.BackingPropertyName,
+					sourceType:      field.Type,
+					declOrder:       field.DeclOrder,
+					jsonIgnore:      field.JsonIgnore,
+					explicitWire:    field.JsonName,
+					hasOrder:        field.HasMemoryPackOrder,
+					order:           field.MemoryPackOrder,
+					customFormatter: field.MemoryPackCustomFormatter,
+				})
+			}
+			continue
+		}
+		if field.MemoryPackIgnore {
+			continue
+		}
+		if !isMemoryPackVisible(field.Modifiers, field.MemoryPackInclude) {
+			continue
+		}
+		members = append(members, memoryPackRawMember{
+			name:            field.Name,
+			sourceType:      field.Type,
+			declOrder:       field.DeclOrder,
+			jsonIgnore:      field.JsonIgnore,
+			explicitWire:    field.JsonName,
+			hasOrder:        field.HasMemoryPackOrder,
+			order:           field.MemoryPackOrder,
+			customFormatter: field.MemoryPackCustomFormatter,
+		})
+	}
+
+	if !isUnmanaged {
+		for _, prop := range class.Properties {
+			if consumedProps[prop.Name] {
+				continue
+			}
+			if isNonInstanceMember(prop.Modifiers) || prop.MemoryPackIgnore || !prop.HasGetter {
+				continue
+			}
+			if !isMemoryPackVisible(prop.Modifiers, prop.MemoryPackInclude) {
+				continue
+			}
+			members = append(members, memoryPackRawMember{
+				name:            prop.Name,
+				sourceType:      prop.Type,
+				declOrder:       prop.DeclOrder,
+				isGetOnly:       !prop.HasSetter,
+				jsonIgnore:      prop.JsonIgnore,
+				explicitWire:    prop.JsonName,
+				hasOrder:        prop.HasMemoryPackOrder,
+				order:           prop.MemoryPackOrder,
+				customFormatter: prop.MemoryPackCustomFormatter,
+			})
+		}
+	}
+
+	sort.SliceStable(members, func(i, j int) bool {
+		return members[i].declOrder < members[j].declOrder
+	})
+	return members
+}
+
+func isNonInstanceMember(modifiers []string) bool {
+	for _, mod := range modifiers {
+		switch {
+		case strings.EqualFold(mod, "static"),
+			strings.EqualFold(mod, "const"),
+			strings.EqualFold(mod, "event"),
+			strings.EqualFold(mod, "override"):
+			return true
+		}
+	}
+	return false
+}
+
+func isMemoryPackVisible(modifiers []string, mpInclude bool) bool {
+	if isNonInstanceMember(modifiers) {
+		return false
+	}
+	if mpInclude {
+		return true
+	}
+	for _, mod := range modifiers {
+		if strings.EqualFold(mod, "public") {
+			return true
+		}
+	}
+	return false
+}
+
+func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]string) map[string]bool {
+	memo := make(map[string]bool)
+	visiting := make(map[string]bool)
+
+	var isClassUnmanaged func(class *ClassInfo) bool
+	var isTypeExprUnmanaged func(expr TypeExpr, currentNamespace string, usings []string, currentClass string) bool
+
+	isTypeExprUnmanaged = func(expr TypeExpr, currentNamespace string, usings []string, currentClass string) bool {
+		if expr.Kind != TypeNamed || len(expr.Arguments) > 0 {
+			return false
+		}
+		if isUnmanagedPrimitiveType(expr.Name) || isUnityBuiltinType(expr.Name) {
+			return true
+		}
+		var (
+			target *ClassInfo
+			ok     bool
+		)
+		if currentClass != "" {
+			target, ok = resolveUnionTarget(registry, currentClass+"_"+expr.Name, currentNamespace, usings, namespaceMappings)
+		}
+		if !ok {
+			target, ok = resolveUnionTarget(registry, expr.Name, currentNamespace, usings, namespaceMappings)
+		}
+		if !ok {
+			return false
+		}
+		if target.IsEnum {
+			return true
+		}
+		if target.IsStruct {
+			return isClassUnmanaged(target)
+		}
+		return false
+	}
+
+	isClassUnmanaged = func(class *ClassInfo) bool {
+		if class == nil || !class.IsStruct || class.IsEnum || class.IsInterface {
+			return false
+		}
+		key := qualifiedClassName(class)
+		if result, ok := memo[key]; ok {
+			return result
+		}
+		if visiting[key] {
+			return false
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
+
+		result := true
+		if len(class.MemoryPackCustomFormatters) > 0 ||
+			(class.MemoryPackGenerateType != "" && class.MemoryPackGenerateType != "Object") {
+			result = false
+		}
+		if result {
+			for _, field := range class.Fields {
+				if isNonInstanceMember(field.Modifiers) {
+					continue
+				}
+				if field.MemoryPackIgnore || field.MemoryPackInclude ||
+					field.HasMemoryPackOrder || field.MemoryPackCustomFormatter != "" {
+					result = false
+					break
+				}
+				expr, err := ParseTypeExpr(field.Type)
+				if err != nil || !isTypeExprUnmanaged(expr, class.Namespace, class.Usings, class.Name) {
+					result = false
+					break
+				}
+			}
+		}
+		if result {
+			for _, prop := range class.Properties {
+				if isNonInstanceMember(prop.Modifiers) {
+					continue
+				}
+				if prop.MemoryPackIgnore || prop.MemoryPackInclude ||
+					prop.HasMemoryPackOrder || prop.MemoryPackCustomFormatter != "" {
+					result = false
+					break
+				}
+			}
+		}
+		memo[key] = result
+		return result
+	}
+
+	for _, class := range registry.GetAllClasses() {
+		if class.IsStruct {
+			isClassUnmanaged(class)
+		}
+	}
+	return memo
+}
+
+func isUnmanagedPrimitiveType(name string) bool {
+	switch name {
+	case "bool", "System.Boolean",
+		"byte", "System.Byte",
+		"sbyte", "System.SByte",
+		"short", "System.Int16",
+		"ushort", "System.UInt16",
+		"int", "System.Int32",
+		"uint", "System.UInt32",
+		"long", "System.Int64",
+		"ulong", "System.UInt64",
+		"float", "System.Single",
+		"double", "System.Double",
+		"char", "System.Char":
+		return true
+	default:
+		return false
+	}
 }
 
 func effectiveWireName(name string, modifiers []string, explicit *string) *string {

@@ -14,6 +14,7 @@ type convertCmd struct {
 	output            string
 	modulePath        string
 	namespace         string
+	roots             []string
 	namespaceMappings []string // Format: "Namespace=import/path"
 	targets           []string
 	omitEmpty         bool
@@ -37,12 +38,10 @@ func NewConvertCmd() *cobra.Command {
 	if err := cmd.MarkFlagRequired("output"); err != nil {
 		panic(fmt.Errorf("failed to mark output flag as required: %w", err))
 	}
-	cmd.Flags().StringVarP(&c.namespace, "namespace", "n", "", "Target C# namespace to convert (required)")
-	if err := cmd.MarkFlagRequired("namespace"); err != nil {
-		panic(fmt.Errorf("failed to mark namespace flag as required: %w", err))
-	}
-	cmd.Flags().StringVarP(&c.modulePath, "module", "m", "", "Go module base path (required when target go is selected)")
-	targetHelp := fmt.Sprintf("Output target: %s (optional, repeatable; default go)", strings.Join(converter.SupportedTargetNames(), " or "))
+	cmd.Flags().StringVarP(&c.namespace, "namespace", "n", "", "Target C# namespace to convert (required unless --roots is set)")
+	cmd.Flags().StringSliceVar(&c.roots, "roots", nil, "Root fully-qualified C# type names for transitive resolution (comma-separated or repeatable; makes --namespace optional)")
+	cmd.Flags().StringVarP(&c.modulePath, "module", "m", "", "Go module base path (required when target go or go-memorypack is selected)")
+	targetHelp := fmt.Sprintf("Output target: %s (optional, repeatable; default go)", strings.Join(converter.SupportedTargetNames(), ", "))
 	cmd.Flags().StringSliceVar(&c.targets, "target", nil, targetHelp)
 	cmd.Flags().BoolVar(&c.omitEmpty, "omit-empty", false, "Add omitempty tags to all struct fields")
 	cmd.Flags().BoolVar(&c.omitZero, "omit-zero", false, "Add omitzero tags to all struct fields")
@@ -51,14 +50,14 @@ func NewConvertCmd() *cobra.Command {
 }
 
 func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
-	targets, err := c.validate()
+	targets, roots, err := c.validate()
 	if err != nil {
 		return err
 	}
 
 	logger := command.GetLogger(cmd.Context())
-	logger.Infof("Starting conversion: input=%s, output=%s, module=%s, namespace=%s",
-		c.input, c.output, c.modulePath, c.namespace)
+	logger.Infof("Starting conversion: input=%s, output=%s, module=%s, namespace=%s, roots=%v",
+		c.input, c.output, c.modulePath, c.namespace, roots)
 
 	// Parse namespace mappings (format: Namespace=importPath or Namespace=alias:importPath)
 	mappings := make(map[string]string)
@@ -92,6 +91,7 @@ func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
 		converter.WithLogger(logger),
 		converter.WithModulePath(c.modulePath),
 		converter.WithNamespaceFilter(c.namespace),
+		converter.WithRoots(roots...),
 		converter.WithNamespaceMappings(mappings),
 		converter.WithImportAliases(aliases),
 		converter.WithOmitEmpty(c.omitEmpty),
@@ -104,15 +104,43 @@ func (c *convertCmd) execute(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func (c *convertCmd) validate() ([]converter.Target, error) {
+func (c *convertCmd) validate() ([]converter.Target, []string, error) {
 	targets, err := converter.ParseTargets(c.targets)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	roots, err := parseRoots(c.roots)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(roots) == 0 && strings.TrimSpace(c.namespace) == "" {
+		return nil, nil, fmt.Errorf("--namespace is required when --roots is not set")
 	}
 	for _, target := range targets {
 		if converter.TargetRequiresModulePath(target) && strings.TrimSpace(c.modulePath) == "" {
-			return nil, fmt.Errorf("--module is required when target %s is selected", target)
+			return nil, nil, fmt.Errorf("--module is required when target %s is selected", target)
 		}
 	}
-	return targets, nil
+	return targets, roots, nil
+}
+
+func parseRoots(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool)
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, raw := range strings.Split(value, ",") {
+			root := strings.TrimSpace(raw)
+			if root == "" {
+				return nil, fmt.Errorf("invalid empty root type in --roots")
+			}
+			if !seen[root] {
+				seen[root] = true
+				result = append(result, root)
+			}
+		}
+	}
+	return result, nil
 }

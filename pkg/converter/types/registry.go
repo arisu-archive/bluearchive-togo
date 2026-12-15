@@ -10,28 +10,51 @@ type Registry struct {
 	classes map[string]*ClassInfo // Key: fully qualified name (e.g., "MX.NetworkProtocol.AccountInfo" or ".GlobalClass")
 }
 
+// MemoryPackUnion represents one [MemoryPackUnion(tag, typeof(SubType))] attribute.
+type MemoryPackUnion struct {
+	Tag  uint16
+	Type string
+}
+
 // ClassInfo represents a parsed C# class (imported to avoid circular dependency)
 type ClassInfo struct {
-	Name          string
-	Namespace     string
-	BaseTypes     []string
-	Fields        []FieldInfo
-	Properties    []PropertyInfo
-	Methods       []MethodInfo
-	EnumValues    []EnumValue
-	IsInterface   bool
-	IsEnum        bool
-	JsonConverter string // short name from [JsonConverter(typeof(X))] at type level; "" if absent
-	IsAbstract    bool   // abstract class — fields typed as abstract classes are skipped
+	Name                       string
+	Namespace                  string
+	Usings                     []string
+	BaseTypes                  []string
+	Fields                     []FieldInfo
+	Properties                 []PropertyInfo
+	Methods                    []MethodInfo
+	EnumValues                 []EnumValue
+	IsInterface                bool
+	IsEnum                     bool
+	IsStruct                   bool
+	IsFlags                    bool
+	EnumUnderlyingType         string // raw C# enum underlying type (e.g., "byte", "short"); "" defaults to "int"
+	JsonConverter              string // short name from [JsonConverter(typeof(X))] at type level; "" if absent
+	IsAbstract                 bool   // abstract class — fields typed as abstract classes are skipped
+	IsMemoryPackable           bool
+	MemoryPackGenerateType     string // "", "Object", "VersionTolerant", "CircularReference", "Collection", "NoGenerate"
+	MemoryPackUnions           []MemoryPackUnion
+	MemoryPackCustomFormatters []string
 }
 
 type FieldInfo struct {
-	Name          string
-	Type          string
-	Tags          []string
-	Modifiers     []string
-	DefaultValue  *string // raw C# literal from [DefaultValue(...)]; nil if absent
-	JsonConverter string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
+	Name                      string
+	Type                      string
+	Tags                      []string
+	Modifiers                 []string
+	DeclOrder                 int
+	DefaultValue              *string // raw C# literal from [DefaultValue(...)]; nil if absent
+	JsonConverter             string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
+	JsonIgnore                bool
+	MemoryPackIgnore          bool
+	MemoryPackInclude         bool
+	HasMemoryPackOrder        bool
+	MemoryPackOrder           int
+	MemoryPackCustomFormatter string
+	IsBackingField            bool
+	BackingPropertyName       string
 
 	// From [JsonProperty(...)] named args. Empty == not specified.
 	JsonName            *string // PropertyName or positional ctor string; nil if absent
@@ -45,14 +68,21 @@ type EnumValue struct {
 }
 
 type PropertyInfo struct {
-	Name          string
-	Type          string
-	Tags          []string
-	Modifiers     []string
-	HasGetter     bool
-	HasSetter     bool
-	DefaultValue  *string // raw C# literal from [DefaultValue(...)]; nil if absent
-	JsonConverter string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
+	Name                      string
+	Type                      string
+	Tags                      []string
+	Modifiers                 []string
+	DeclOrder                 int
+	HasGetter                 bool
+	HasSetter                 bool
+	DefaultValue              *string // raw C# literal from [DefaultValue(...)]; nil if absent
+	JsonConverter             string  // short name from field-level [JsonConverter(typeof(X))]; "" if absent
+	JsonIgnore                bool
+	MemoryPackIgnore          bool
+	MemoryPackInclude         bool
+	HasMemoryPackOrder        bool
+	MemoryPackOrder           int
+	MemoryPackCustomFormatter string
 
 	// From [JsonProperty(...)] named args. Empty == not specified.
 	JsonName            *string // PropertyName or positional ctor string; nil if absent
@@ -266,13 +296,43 @@ func (r *Registry) mergeClasses(existing, incoming *ClassInfo) *ClassInfo {
 	if converter == "" {
 		converter = incoming.JsonConverter
 	}
+	enumUnderlying := existing.EnumUnderlyingType
+	if enumUnderlying == "" {
+		enumUnderlying = incoming.EnumUnderlyingType
+	}
+	mpGenerateType := existing.MemoryPackGenerateType
+	if mpGenerateType == "" {
+		mpGenerateType = incoming.MemoryPackGenerateType
+	}
 	merged := &ClassInfo{
-		Name:          existing.Name,
-		Namespace:     existing.Namespace,
-		IsInterface:   existing.IsInterface || incoming.IsInterface,
-		IsEnum:        existing.IsEnum || incoming.IsEnum,
-		JsonConverter: converter,
-		IsAbstract:    existing.IsAbstract || incoming.IsAbstract,
+		Name:                       existing.Name,
+		Namespace:                  existing.Namespace,
+		IsInterface:                existing.IsInterface || incoming.IsInterface,
+		IsEnum:                     existing.IsEnum || incoming.IsEnum,
+		IsStruct:                   existing.IsStruct || incoming.IsStruct,
+		IsFlags:                    existing.IsFlags || incoming.IsFlags,
+		EnumUnderlyingType:         enumUnderlying,
+		JsonConverter:              converter,
+		IsAbstract:                 existing.IsAbstract || incoming.IsAbstract,
+		IsMemoryPackable:           existing.IsMemoryPackable || incoming.IsMemoryPackable,
+		MemoryPackGenerateType:     mpGenerateType,
+		MemoryPackUnions:           append(append([]MemoryPackUnion{}, existing.MemoryPackUnions...), incoming.MemoryPackUnions...),
+		MemoryPackCustomFormatters: append(append([]string{}, existing.MemoryPackCustomFormatters...), incoming.MemoryPackCustomFormatters...),
+	}
+
+	// Merge usings (deduplicated, preserving order)
+	seenUsings := make(map[string]bool, len(existing.Usings)+len(incoming.Usings))
+	for _, u := range existing.Usings {
+		if !seenUsings[u] {
+			seenUsings[u] = true
+			merged.Usings = append(merged.Usings, u)
+		}
+	}
+	for _, u := range incoming.Usings {
+		if !seenUsings[u] {
+			seenUsings[u] = true
+			merged.Usings = append(merged.Usings, u)
+		}
 	}
 
 	// Merge base types
@@ -299,12 +359,12 @@ func (r *Registry) mergeClasses(existing, incoming *ClassInfo) *ClassInfo {
 // "non-empty" used to decide whether an interface type should be emitted.
 func (c *ClassInfo) HasSerializableMembers() bool {
 	for _, f := range c.Fields {
-		if isSerializableMember(f.Modifiers, f.Tags) {
+		if !f.JsonIgnore && !f.IsBackingField && isSerializableMember(f.Modifiers, f.Tags) {
 			return true
 		}
 	}
 	for _, p := range c.Properties {
-		if p.HasGetter && isSerializableMember(p.Modifiers, p.Tags) {
+		if !p.JsonIgnore && p.HasGetter && isSerializableMember(p.Modifiers, p.Tags) {
 			return true
 		}
 	}
