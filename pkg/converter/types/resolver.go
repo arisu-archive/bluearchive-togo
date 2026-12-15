@@ -593,6 +593,13 @@ func (r *Resolver) shouldSkipClass(class *ClassInfo) bool {
 		return true
 	}
 
+	// In MemoryPack mode, skip Il2Cpp generated formatter/compiler-generated helper classes
+	// (e.g., nested private FooFormatter : MemoryPackFormatter<Foo> and [CompilerGenerated] __c)
+	// when selecting via --namespace. Registry still retains all parsed classes for MP3 checks.
+	if r.memoryPackMode && isMemoryPackHelperClass(class) {
+		return true
+	}
+
 	// Skip classes with unresolved generic parameters (e.g., EventArgs<T> where T is not bound)
 	// Check if any property/field uses generic type parameters like T, TKey, TValue
 	for _, prop := range class.Properties {
@@ -610,6 +617,36 @@ func (r *Resolver) shouldSkipClass(class *ClassInfo) bool {
 		}
 	}
 
+	return false
+}
+
+func isMemoryPackHelperClass(class *ClassInfo) bool {
+	if class == nil || class.IsMemoryPackable || class.IsEnum {
+		return false
+	}
+	for _, attr := range class.Attributes {
+		short := attr
+		if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+			short = short[idx+1:]
+		}
+		short = strings.TrimSuffix(short, "Attribute")
+		if short == "CompilerGenerated" {
+			return true
+		}
+	}
+	for _, rawBase := range class.BaseTypes {
+		expr, err := ParseTypeExpr(rawBase)
+		if err != nil || expr.Kind != TypeNamed {
+			continue
+		}
+		short := expr.Name
+		if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+			short = short[idx+1:]
+		}
+		if short == "MemoryPackFormatter" || short == "MemoryPackCustomFormatterAttribute" {
+			return true
+		}
+	}
 	return false
 }
 

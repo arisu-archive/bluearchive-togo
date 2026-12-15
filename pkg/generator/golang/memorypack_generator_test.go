@@ -1175,6 +1175,100 @@ func TestMemoryPackEndToEndConverterWithRoots(t *testing.T) {
 	}
 }
 
+// TestMemoryPackNamespaceAndRootsExcludeNestedFormatterHelpers verifies NS1:
+// Il2Cpp nested MemoryPackFormatter<T> and [CompilerGenerated] helper classes are
+// excluded under both --namespace and --roots without weakening MP3/MP4 checks.
+func TestMemoryPackNamespaceAndRootsExcludeNestedFormatterHelpers(t *testing.T) {
+	t.Parallel()
+
+	csSource := `
+using System;
+using System.Runtime.CompilerServices;
+using MemoryPack;
+using MemoryPack.Internal;
+
+namespace MX.AppData.DAO.Battle
+{
+	[MemoryPackable(GenerateType.Object)]
+	public class ParticleEffectDAO : IMemoryPackable<MX.AppData.DAO.Battle.ParticleEffectDAO>
+	{
+		public string PrefabPath;
+		public float Duration;
+
+		[MemoryPack.Internal.Preserve]
+		private sealed class ParticleEffectDAOFormatter : MemoryPackFormatter<ParticleEffectDAO>
+		{
+			public ParticleEffectDAOFormatter() {}
+		}
+
+		[CompilerGenerated]
+		private sealed class __c
+		{
+			public static readonly __c __9;
+		}
+	}
+}
+`
+	inputDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(inputDir, "ParticleEffectDAO.cs"), []byte(csSource), 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	logger := logrus.New()
+	logger.SetLevel(logrus.ErrorLevel)
+
+	t.Run("namespace selection", func(t *testing.T) {
+		t.Parallel()
+		outDir := filepath.Join(t.TempDir(), "dao")
+		conv := converter.NewConverter(
+			inputDir,
+			outDir,
+			converter.WithLogger(logger),
+			converter.WithModulePath("example.com/dao"),
+			converter.WithNamespaceFilter("MX.AppData.DAO.Battle"),
+			converter.WithTargets(converter.TargetGoMemoryPack),
+		)
+		if err := conv.Convert(context.Background()); err != nil {
+			t.Fatalf("Convert(--namespace) error = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "ParticleEffectDAO.go")); err != nil {
+			t.Fatalf("expected ParticleEffectDAO.go: %v", err)
+		}
+		for _, unwanted := range []string{
+			"ParticleEffectDAO_ParticleEffectDAOFormatter.go",
+			"ParticleEffectDAO___c.go",
+		} {
+			if _, err := os.Stat(filepath.Join(outDir, unwanted)); !os.IsNotExist(err) {
+				t.Errorf("unexpected helper artifact %s generated under --namespace", unwanted)
+			}
+		}
+	})
+
+	t.Run("roots selection", func(t *testing.T) {
+		t.Parallel()
+		outDir := filepath.Join(t.TempDir(), "dao")
+		conv := converter.NewConverter(
+			inputDir,
+			outDir,
+			converter.WithLogger(logger),
+			converter.WithModulePath("example.com/dao"),
+			converter.WithRoots("MX.AppData.DAO.Battle.ParticleEffectDAO"),
+			converter.WithTargets(converter.TargetGoMemoryPack),
+		)
+		if err := conv.Convert(context.Background()); err != nil {
+			t.Fatalf("Convert(--roots) error = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "ParticleEffectDAO.go")); err != nil {
+			t.Fatalf("expected ParticleEffectDAO.go: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "decode.go")); err != nil {
+			t.Fatalf("expected decode.go: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "ParticleEffectDAO_ParticleEffectDAOFormatter.go")); !os.IsNotExist(err) {
+			t.Errorf("unexpected formatter artifact generated under --roots")
+		}
+	})
+}
+
 // resolveMemoryPackV2Dir locates Task 1 memorypack-go/v2 from MEMORYPACK_V2_DIR
 // (failing if invalid) or by exporting PokeGuys/mempack-v2-unmanaged from the
 // sibling memorypack-go repo discovered via git rev-parse --git-common-dir.
