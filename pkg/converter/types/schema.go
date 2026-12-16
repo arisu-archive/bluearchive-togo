@@ -656,20 +656,42 @@ func normalizeMemoryPackDeclaration(
 	}, nil
 }
 
-// collectMemoryPackRawMembers returns the MemoryPack-serialized members of class
-// in interleaved Il2Cpp declaration order (placing backing-field properties at
-// their backing field's position, retaining serializable get-only properties on
-// managed types, and excluding computed properties on unmanaged structs).
-func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPackRawMember {
+// RVARange is a single [Start, End) method/accessor RVA interval parsed from an
+// Il2CppInspector trailing comment (e.g. "// 0x089EB5DC-0x089EB5EC").
+type RVARange struct {
+	Start uint64
+	End   uint64
+}
+
+// MemberRVAMeta pairs trailing RVA intervals parsed on a type body member with
+// its index in ClassInfo.Properties or ClassInfo.Methods (-1 when not stored).
+type MemberRVAMeta struct {
+	PropIndex   int
+	MethodIndex int
+	Ranges      []RVARange
+}
+
+type memoryPackUnbackedProp struct {
+	propIndex int
+	hasSetter bool
+	raw       memoryPackRawMember
+}
+
+// partitionMemoryPackMembers selects MemoryPack-serialized members for class
+// using a single set of visibility, static/override, backing-field, and ignore
+// rules. It returns serialized field-derived members (including backed
+// properties at their backing-field DeclOrder) and, for managed types,
+// unbacked serializable properties.
+func partitionMemoryPackMembers(class *ClassInfo, isUnmanaged bool) ([]memoryPackRawMember, []memoryPackUnbackedProp) {
 	if class == nil || class.IsEnum {
-		return nil
+		return nil, nil
 	}
 	propsByName := make(map[string]PropertyInfo, len(class.Properties))
 	for _, prop := range class.Properties {
 		propsByName[prop.Name] = prop
 	}
 	consumedProps := make(map[string]bool, len(class.Properties))
-	members := make([]memoryPackRawMember, 0, len(class.Fields)+len(class.Properties))
+	fieldMembers := make([]memoryPackRawMember, 0, len(class.Fields))
 
 	for _, field := range class.Fields {
 		if isNonInstanceMember(field.Modifiers) {
@@ -693,7 +715,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 				if formatter == "" {
 					formatter = field.MemoryPackCustomFormatter
 				}
-				members = append(members, memoryPackRawMember{
+				fieldMembers = append(fieldMembers, memoryPackRawMember{
 					name:            prop.Name,
 					sourceType:      prop.Type,
 					declOrder:       field.DeclOrder,
@@ -708,7 +730,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 				continue
 			}
 			if !field.MemoryPackIgnore && field.MemoryPackInclude {
-				members = append(members, memoryPackRawMember{
+				fieldMembers = append(fieldMembers, memoryPackRawMember{
 					name:            field.BackingPropertyName,
 					sourceType:      field.Type,
 					declOrder:       field.DeclOrder,
@@ -728,7 +750,7 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 		if !isMemoryPackVisible(field.Modifiers, field.MemoryPackInclude) {
 			continue
 		}
-		members = append(members, memoryPackRawMember{
+		fieldMembers = append(fieldMembers, memoryPackRawMember{
 			name:            field.Name,
 			sourceType:      field.Type,
 			declOrder:       field.DeclOrder,
@@ -741,8 +763,9 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 		})
 	}
 
+	var unbackedProps []memoryPackUnbackedProp
 	if !isUnmanaged {
-		for _, prop := range class.Properties {
+		for idx, prop := range class.Properties {
 			if consumedProps[prop.Name] {
 				continue
 			}
@@ -752,25 +775,245 @@ func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPac
 			if !isMemoryPackVisible(prop.Modifiers, prop.MemoryPackInclude) {
 				continue
 			}
-			members = append(members, memoryPackRawMember{
-				name:            prop.Name,
-				sourceType:      prop.Type,
-				declOrder:       prop.DeclOrder,
-				isGetOnly:       !prop.HasSetter,
-				jsonIgnore:      prop.JsonIgnore,
-				explicitWire:    prop.JsonName,
-				hasOrder:        prop.HasMemoryPackOrder,
-				order:           prop.MemoryPackOrder,
-				customFormatter: prop.MemoryPackCustomFormatter,
-				attributes:      append([]string(nil), prop.Attributes...),
+			unbackedProps = append(unbackedProps, memoryPackUnbackedProp{
+				propIndex: idx,
+				hasSetter: prop.HasSetter,
+				raw: memoryPackRawMember{
+					name:            prop.Name,
+					sourceType:      prop.Type,
+					declOrder:       prop.DeclOrder,
+					isGetOnly:       !prop.HasSetter,
+					jsonIgnore:      prop.JsonIgnore,
+					explicitWire:    prop.JsonName,
+					hasOrder:        prop.HasMemoryPackOrder,
+					order:           prop.MemoryPackOrder,
+					customFormatter: prop.MemoryPackCustomFormatter,
+					attributes:      append([]string(nil), prop.Attributes...),
+				},
 			})
 		}
 	}
 
+	return fieldMembers, unbackedProps
+}
+
+// collectMemoryPackRawMembers returns the MemoryPack-serialized members of class
+// in interleaved Il2Cpp declaration order (placing backing-field properties at
+// their backing field's position, retaining serializable get-only properties on
+// managed types, and excluding computed properties on unmanaged structs).
+func collectMemoryPackRawMembers(class *ClassInfo, isUnmanaged bool) []memoryPackRawMember {
+	fieldMembers, unbackedProps := partitionMemoryPackMembers(class, isUnmanaged)
+	members := make([]memoryPackRawMember, 0, len(fieldMembers)+len(unbackedProps))
+	members = append(members, fieldMembers...)
+	for _, prop := range unbackedProps {
+		members = append(members, prop.raw)
+	}
 	sort.SliceStable(members, func(i, j int) bool {
 		return members[i].declOrder < members[j].declOrder
 	})
 	return members
+}
+
+// InferDiffableStructMemberOrder applies a deliberately conservative inference
+// (not a C# language or metadata guarantee) to recover a leading unbacked
+// get-only property's MemoryPack position on a [MemoryPackable] struct whose
+// DiffableCs dump grouped all fields before properties.
+//
+// It adjusts DeclOrder only when every check holds:
+//   - all declared instance fields appear lexically before the unbacked getters;
+//   - partitionMemoryPackMembers selects at least one serialized field-derived
+//     member and exactly two unbacked serializable properties, both get-only,
+//     each with a single trailing RVA range [g0.Start, g0.End) and
+//     [g1.Start, g1.End) in ascending metadata and RVA order with g0.End < g1.Start;
+//   - [g0.End, g1.Start) is covered by an exact, gapless, unambiguous chain of
+//     >=2 zero-argument instance field helpers (ShouldSerialize<Field> / Get<Field>)
+//     referencing distinct instance fields in strictly increasing field order,
+//     with no serialized field-derived member after the final helper's field
+//     and no other member RVA overlapping [g0.End, g1.Start).
+//
+// When any condition is absent or broken, lexical DeclOrder is left unchanged.
+// Slice order of Fields/Properties is untouched so non-MemoryPack targets are
+// unaffected.
+func InferDiffableStructMemberOrder(class *ClassInfo, memberMeta []MemberRVAMeta) {
+	if class == nil || !class.IsStruct || !class.IsMemoryPackable || class.IsEnum || class.IsInterface {
+		return
+	}
+
+	fieldMembers, unbackedProps := partitionMemoryPackMembers(class, false)
+	if len(fieldMembers) == 0 || len(unbackedProps) != 2 {
+		return
+	}
+	if unbackedProps[0].hasSetter || unbackedProps[1].hasSetter {
+		return
+	}
+
+	fieldOrderByName := make(map[string]int, len(class.Fields))
+	maxInstFieldDeclOrder := -1
+	instFieldCount := 0
+	for _, f := range class.Fields {
+		if isNonInstanceMember(f.Modifiers) {
+			continue
+		}
+		instFieldCount++
+		if f.DeclOrder > maxInstFieldDeclOrder {
+			maxInstFieldDeclOrder = f.DeclOrder
+		}
+		if f.IsBackingField {
+			continue
+		}
+		if _, dup := fieldOrderByName[f.Name]; dup {
+			return
+		}
+		fieldOrderByName[f.Name] = f.DeclOrder
+	}
+	if instFieldCount < 2 {
+		return
+	}
+
+	propRangeByIdx := make(map[int]RVARange, len(class.Properties))
+	for _, m := range memberMeta {
+		if m.PropIndex >= 0 && len(m.Ranges) == 1 {
+			propRangeByIdx[m.PropIndex] = m.Ranges[0]
+		}
+	}
+
+	u0, u1 := unbackedProps[0], unbackedProps[1]
+	// Require DiffableCs fields-before-properties grouping and ascending metadata order.
+	if u0.raw.declOrder <= maxInstFieldDeclOrder || u1.raw.declOrder <= maxInstFieldDeclOrder || u0.raw.declOrder >= u1.raw.declOrder {
+		return
+	}
+	g0, ok0 := propRangeByIdx[u0.propIndex]
+	g1, ok1 := propRangeByIdx[u1.propIndex]
+	if !ok0 || !ok1 || g0.End >= g1.Start {
+		return
+	}
+
+	type fieldHelperCandidate struct {
+		methodIndex    int
+		fieldDeclOrder int
+		rva            RVARange
+	}
+	helpersByStart := make(map[uint64][]fieldHelperCandidate)
+	var nonHelperRanges []RVARange
+
+	for _, m := range memberMeta {
+		if m.PropIndex == u0.propIndex || m.PropIndex == u1.propIndex {
+			continue
+		}
+		if m.MethodIndex >= 0 && len(m.Ranges) == 1 {
+			if fieldDeclOrder, ok := matchInstanceFieldHelper(class.Methods[m.MethodIndex], fieldOrderByName); ok {
+				r := m.Ranges[0]
+				helpersByStart[r.Start] = append(helpersByStart[r.Start], fieldHelperCandidate{
+					methodIndex:    m.MethodIndex,
+					fieldDeclOrder: fieldDeclOrder,
+					rva:            r,
+				})
+				continue
+			}
+		}
+		nonHelperRanges = append(nonHelperRanges, m.Ranges...)
+	}
+
+	// Reject if any non-helper member overlaps [g0.End, g1.Start).
+	for _, r := range nonHelperRanges {
+		if r.Start < g1.Start && r.End > g0.End {
+			return
+		}
+	}
+
+	// Walk the exact continuous end-to-start helper chain from g0.End to g1.Start.
+	cur := g0.End
+	var chain []fieldHelperCandidate
+	usedMethods := make(map[int]bool)
+	for cur < g1.Start {
+		candidates := helpersByStart[cur]
+		if len(candidates) != 1 {
+			return
+		}
+		next := candidates[0]
+		if usedMethods[next.methodIndex] || next.rva.End > g1.Start {
+			return
+		}
+		usedMethods[next.methodIndex] = true
+		chain = append(chain, next)
+		cur = next.rva.End
+	}
+	if cur != g1.Start || len(chain) < 2 {
+		return
+	}
+
+	// Reject if any unchained helper overlaps [g0.End, g1.Start).
+	for _, list := range helpersByStart {
+		for _, h := range list {
+			if usedMethods[h.methodIndex] {
+				continue
+			}
+			if h.rva.Start < g1.Start && h.rva.End > g0.End {
+				return
+			}
+		}
+	}
+
+	// Require helpers to advance strictly in declared field order and cover
+	// through the final serialized field-derived member.
+	for i := 1; i < len(chain); i++ {
+		if chain[i].fieldDeclOrder <= chain[i-1].fieldDeclOrder {
+			return
+		}
+	}
+	lastFieldDeclOrder := chain[len(chain)-1].fieldDeclOrder
+	for _, fm := range fieldMembers {
+		if fm.declOrder > lastFieldDeclOrder {
+			return
+		}
+	}
+
+	// Move the leading unbacked getter before all fields via DeclOrder only.
+	for i := range class.Fields {
+		class.Fields[i].DeclOrder++
+	}
+	for i := range class.Properties {
+		if i == u0.propIndex {
+			class.Properties[i].DeclOrder = 0
+		} else {
+			class.Properties[i].DeclOrder++
+		}
+	}
+}
+
+func matchInstanceFieldHelper(method MethodInfo, fieldOrderByName map[string]int) (int, bool) {
+	if len(method.Parameters) != 0 {
+		return 0, false
+	}
+	for _, mod := range method.Modifiers {
+		switch {
+		case strings.EqualFold(mod, "static"),
+			strings.EqualFold(mod, "override"),
+			strings.EqualFold(mod, "abstract"):
+			return 0, false
+		}
+	}
+	ret := strings.TrimSpace(method.ReturnType)
+	var fieldName string
+	switch {
+	case strings.HasPrefix(method.Name, "ShouldSerialize"):
+		if ret != "bool" && ret != "System.Boolean" {
+			return 0, false
+		}
+		fieldName = strings.TrimPrefix(method.Name, "ShouldSerialize")
+	case strings.HasPrefix(method.Name, "Get"):
+		if ret == "" || ret == "void" {
+			return 0, false
+		}
+		fieldName = strings.TrimPrefix(method.Name, "Get")
+	default:
+		return 0, false
+	}
+	if fieldName == "" {
+		return 0, false
+	}
+	order, ok := fieldOrderByName[fieldName]
+	return order, ok
 }
 
 func isNonInstanceMember(modifiers []string) bool {

@@ -237,6 +237,9 @@ func (p *Parser) extractBaseTypes(node *sitter.Node, source []byte, baseTypes *[
 // extractMembers extracts fields, properties, and methods
 func (p *Parser) extractMembers(bodyNode *sitter.Node, source []byte, class *types.ClassInfo) {
 	declOrder := 0
+	var memberMeta []types.MemberRVAMeta
+	trackRVA := class != nil && class.IsStruct && class.IsMemoryPackable && !class.IsEnum && !class.IsInterface
+
 	for i := 0; i < int(bodyNode.ChildCount()); i++ {
 		member := bodyNode.Child(i)
 
@@ -244,10 +247,53 @@ func (p *Parser) extractMembers(bodyNode *sitter.Node, source []byte, class *typ
 		case "field_declaration":
 			p.extractField(member, source, class, &declOrder)
 		case "property_declaration":
+			before := len(class.Properties)
 			p.extractProperty(member, source, class, &declOrder)
+			if trackRVA {
+				if ranges := parseTrailingRVARanges(member, source); len(ranges) > 0 {
+					propIdx := -1
+					if len(class.Properties) == before+1 {
+						propIdx = before
+					}
+					memberMeta = append(memberMeta, types.MemberRVAMeta{
+						PropIndex:   propIdx,
+						MethodIndex: -1,
+						Ranges:      ranges,
+					})
+				}
+			}
 		case "method_declaration":
+			before := len(class.Methods)
 			p.extractMethod(member, source, class)
+			if trackRVA {
+				if ranges := parseTrailingRVARanges(member, source); len(ranges) > 0 {
+					methodIdx := -1
+					if len(class.Methods) == before+1 {
+						methodIdx = before
+					}
+					memberMeta = append(memberMeta, types.MemberRVAMeta{
+						PropIndex:   -1,
+						MethodIndex: methodIdx,
+						Ranges:      ranges,
+					})
+				}
+			}
+		case "constructor_declaration", "destructor_declaration", "operator_declaration",
+			"conversion_operator_declaration", "indexer_declaration", "event_declaration":
+			if trackRVA {
+				if ranges := parseTrailingRVARanges(member, source); len(ranges) > 0 {
+					memberMeta = append(memberMeta, types.MemberRVAMeta{
+						PropIndex:   -1,
+						MethodIndex: -1,
+						Ranges:      ranges,
+					})
+				}
+			}
 		}
+	}
+
+	if trackRVA {
+		types.InferDiffableStructMemberOrder(class, memberMeta)
 	}
 }
 
@@ -599,8 +645,11 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 
 // extractMethod extracts method signature information
 func (p *Parser) extractMethod(node *sitter.Node, source []byte, class *types.ClassInfo) {
-	// Get return type
-	returnTypeNode := node.ChildByFieldName("type")
+	// Get return type (tree-sitter-c-sharp uses "returns"; fall back to "type")
+	returnTypeNode := node.ChildByFieldName("returns")
+	if returnTypeNode == nil {
+		returnTypeNode = node.ChildByFieldName("type")
+	}
 	returnType := ""
 	if returnTypeNode != nil {
 		returnType = p.getNodeText(returnTypeNode, source)
@@ -1059,4 +1108,66 @@ func (p *Parser) isValidIdentifier(name string) bool {
 		return false
 	}
 	return true
+}
+
+func parseTrailingRVARanges(node *sitter.Node, source []byte) []types.RVARange {
+	start := int(node.EndByte())
+	if start < 0 || start >= len(source) {
+		return nil
+	}
+	end := start
+	for end < len(source) && source[end] != '\n' && source[end] != '\r' {
+		end++
+	}
+	rest := strings.TrimSpace(string(source[start:end]))
+	if !strings.HasPrefix(rest, "//") {
+		return nil
+	}
+	comment := strings.TrimSpace(strings.TrimPrefix(rest, "//"))
+	if comment == "" {
+		return nil
+	}
+	tokens := strings.Fields(comment)
+	if len(tokens) == 0 {
+		return nil
+	}
+	ranges := make([]types.RVARange, 0, len(tokens))
+	for _, tok := range tokens {
+		r, ok := parseRVARangeToken(tok)
+		if !ok {
+			return nil
+		}
+		ranges = append(ranges, r)
+	}
+	return ranges
+}
+
+func parseRVARangeToken(tok string) (types.RVARange, bool) {
+	rawStart, rawEnd, ok := strings.Cut(tok, "-")
+	if !ok || strings.Contains(rawEnd, "-") {
+		return types.RVARange{}, false
+	}
+	s, ok := parseHexAddress(rawStart)
+	if !ok {
+		return types.RVARange{}, false
+	}
+	e, ok := parseHexAddress(rawEnd)
+	if !ok {
+		return types.RVARange{}, false
+	}
+	if s == 0 || e <= s {
+		return types.RVARange{}, false
+	}
+	return types.RVARange{Start: s, End: e}, true
+}
+
+func parseHexAddress(s string) (uint64, bool) {
+	if len(s) < 3 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[2:], 16, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
