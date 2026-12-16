@@ -9,20 +9,14 @@ import (
 )
 
 func emitIntEnum(declaration *types.Declaration) (*emittedCode, error) {
-	baseType := "int32"
-	if len(declaration.BaseTypes) > 0 && declaration.BaseTypes[0].Kind == types.TypeNamed {
-		switch declaration.BaseTypes[0].Name {
-		case "byte":
-			baseType = "byte"
-		case "short":
-			baseType = "int16"
-		case "int":
-			baseType = "int32"
-		case "long":
-			baseType = "int64"
-		}
-	}
+	return emitIntEnumWithBaseType(declaration, goLegacyEnumUnderlyingType(declaration))
+}
 
+func emitMemoryPackEnum(declaration *types.Declaration) (*emittedCode, error) {
+	return emitIntEnumWithBaseType(declaration, goMemoryPackEnumUnderlyingType(declaration))
+}
+
+func emitIntEnumWithBaseType(declaration *types.Declaration, baseType string) (*emittedCode, error) {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "type %s %s\n", declaration.Name, baseType)
 	if len(declaration.EnumValues) == 0 {
@@ -31,11 +25,13 @@ func emitIntEnum(declaration *types.Declaration) (*emittedCode, error) {
 	builder.WriteString("\nconst (\n")
 	nextValue := big.NewInt(0)
 	one := big.NewInt(1)
+	known := make(map[string]*big.Int, len(declaration.EnumValues))
 	for _, enumValue := range declaration.EnumValues {
-		value := nextValue.String()
+		var parsed *big.Int
 		if strings.TrimSpace(enumValue.Value) != "" {
-			literal, err := types.ParseLiteral(enumValue.Value)
-			if err != nil || literal.Kind != types.LiteralInteger {
+			var err error
+			parsed, err = evalEnumValueExpr(enumValue.Value, known)
+			if err != nil {
 				return nil, fmt.Errorf(
 					"enum %s member %s value %q is not an integer literal",
 					declaration.Name,
@@ -43,25 +39,107 @@ func emitIntEnum(declaration *types.Declaration) (*emittedCode, error) {
 					enumValue.Value,
 				)
 			}
-			value = literal.Value
-			explicit, ok := new(big.Int).SetString(value, 10)
-			if !ok {
-				return nil, fmt.Errorf("enum %s member %s value %q is invalid", declaration.Name, enumValue.Name, value)
-			}
-			nextValue = explicit
+			nextValue = new(big.Int).Set(parsed)
+		} else {
+			parsed = new(big.Int).Set(nextValue)
 		}
-		nextValue = new(big.Int).Add(nextValue, one)
+		known[enumValue.Name] = new(big.Int).Set(parsed)
+		nextValue = new(big.Int).Add(parsed, one)
 		fmt.Fprintf(
 			&builder,
 			"\t%s_%s %s = %s\n",
 			declaration.Name,
 			enumValue.Name,
 			declaration.Name,
-			value,
+			parsed.String(),
 		)
 	}
 	builder.WriteString(")\n")
 	return &emittedCode{code: builder.String()}, nil
+}
+
+// goLegacyEnumUnderlyingType preserves legacy --target go enum underlying types
+// (defaulting to int32 unless an explicit BaseTypes entry was manually supplied).
+func goLegacyEnumUnderlyingType(declaration *types.Declaration) string {
+	if len(declaration.BaseTypes) > 0 && declaration.BaseTypes[0].Kind == types.TypeNamed {
+		switch declaration.BaseTypes[0].Name {
+		case "byte":
+			return "byte"
+		case "short":
+			return "int16"
+		case "int":
+			return "int32"
+		case "long":
+			return "int64"
+		}
+	}
+	return "int32"
+}
+
+// goMemoryPackEnumUnderlyingType maps C# enum underlying integral types to exact
+// fixed-width Go wire types for go-memorypack.
+func goMemoryPackEnumUnderlyingType(declaration *types.Declaration) string {
+	raw := strings.TrimSpace(declaration.EnumUnderlyingType)
+	if raw == "" && len(declaration.BaseTypes) > 0 && declaration.BaseTypes[0].Kind == types.TypeNamed {
+		raw = declaration.BaseTypes[0].Name
+	}
+	switch raw {
+	case "byte", "System.Byte":
+		return "byte"
+	case "sbyte", "System.SByte":
+		return "int8"
+	case "short", "System.Int16":
+		return "int16"
+	case "ushort", "System.UInt16":
+		return "uint16"
+	case "int", "System.Int32", "":
+		return "int32"
+	case "uint", "System.UInt32":
+		return "uint32"
+	case "long", "System.Int64":
+		return "int64"
+	case "ulong", "System.UInt64":
+		return "uint64"
+	default:
+		return "int32"
+	}
+}
+
+func evalEnumValueExpr(raw string, known map[string]*big.Int) (*big.Int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if literal, err := types.ParseLiteral(trimmed); err == nil && literal.Kind == types.LiteralInteger {
+		if val, ok := new(big.Int).SetString(literal.Value, 10); ok {
+			return val, nil
+		}
+	}
+	if prev, ok := known[trimmed]; ok {
+		return new(big.Int).Set(prev), nil
+	}
+	// Support bitwise OR expressions (e.g., "Read | Write" or "1 << 0 | 1 << 1").
+	if strings.Contains(trimmed, "|") {
+		acc := big.NewInt(0)
+		for _, part := range strings.Split(trimmed, "|") {
+			v, err := evalEnumValueExpr(part, known)
+			if err != nil {
+				return nil, err
+			}
+			acc.Or(acc, v)
+		}
+		return acc, nil
+	}
+	// Support left shift expressions (e.g., "1 << 3").
+	if left, right, ok := strings.Cut(trimmed, "<<"); ok {
+		lv, err := evalEnumValueExpr(left, known)
+		if err != nil {
+			return nil, err
+		}
+		rv, err := evalEnumValueExpr(right, known)
+		if err != nil || rv.Sign() < 0 || !rv.IsUint64() || rv.Uint64() > 63 {
+			return nil, fmt.Errorf("invalid shift count %q", right)
+		}
+		return new(big.Int).Lsh(lv, uint(rv.Uint64())), nil
+	}
+	return nil, fmt.Errorf("unsupported enum value %q", raw)
 }
 
 func (e *schemaEmitter) emitCollection(declaration *types.Declaration) (*emittedCode, error) {

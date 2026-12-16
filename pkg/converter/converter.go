@@ -22,6 +22,7 @@ type Converter struct {
 	outputDir         string
 	modulePath        string
 	namespaceFilter   string
+	roots             []string
 	namespaceMappings map[string]string // namespace -> import path
 	importAliases     map[string]string // import path -> alias
 	omitEmpty         bool
@@ -107,17 +108,49 @@ func (c *Converter) buildGenerationJobs(registry *types.Registry) ([]generationJ
 			resolutionMappings = spec.resolutionMappings(c)
 		}
 
+		var resolverOpts []types.ResolverOption
+		if spec.memoryPackMode {
+			resolverOpts = append(resolverOpts,
+				types.WithDependencyExpander(types.MemoryPackDependencies),
+				types.WithMemoryPackMode(true),
+			)
+		} else {
+			resolverOpts = append(resolverOpts,
+				types.WithDependencyExpander(types.ConverterDependencies),
+			)
+		}
 		resolver := types.NewResolver(
 			registry,
 			resolutionMappings,
 			c.logger,
-			types.WithDependencyExpander(types.ConverterDependencies),
+			resolverOpts...,
 		)
-		classes, err := resolver.ResolveClasses(c.namespaceFilter)
+
+		var (
+			classes []*types.ClassInfo
+			err     error
+		)
+		if len(c.roots) > 0 {
+			classes, err = resolver.ResolveRoots(c.roots)
+		} else {
+			classes, err = resolver.ResolveClasses(c.namespaceFilter)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s classes: %w", target, err)
 		}
-		schema, err := types.BuildSchema(classes, registry)
+
+		var schema *types.Schema
+		if spec.memoryPackMode {
+			schema, err = types.BuildSchemaWithOptions(
+				classes,
+				registry,
+				types.WithMemoryPackSchema(),
+				types.WithSchemaRoots(c.roots),
+				types.WithSchemaNamespaceMappings(resolutionMappings),
+			)
+		} else {
+			schema, err = types.BuildSchema(classes, registry)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("normalize %s schema: %w", target, err)
 		}

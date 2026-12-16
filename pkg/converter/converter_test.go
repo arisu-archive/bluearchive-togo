@@ -152,7 +152,7 @@ func TestValidateInputsRequiresKnownOutputTargets(t *testing.T) {
 func TestSupportedTargetNamesComeFromTargetCatalog(t *testing.T) {
 	t.Parallel()
 
-	want := []string{"go", "python"}
+	want := []string{"go", "python", "go-memorypack"}
 	got := SupportedTargetNames()
 	if len(got) != len(want) {
 		t.Fatalf("SupportedTargetNames() = %v, want %v", got, want)
@@ -175,6 +175,9 @@ func TestTargetModuleRequirementsComeFromTargetCatalog(t *testing.T) {
 	}
 	if TargetRequiresModulePath(TargetPython) {
 		t.Error("TargetRequiresModulePath(TargetPython) = true, want false")
+	}
+	if !TargetRequiresModulePath(TargetGoMemoryPack) {
+		t.Error("TargetRequiresModulePath(TargetGoMemoryPack) = false, want true")
 	}
 }
 

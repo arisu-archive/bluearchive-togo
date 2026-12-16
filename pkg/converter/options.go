@@ -41,6 +41,13 @@ func WithNamespaceFilter(filter string) Option {
 	}
 }
 
+// WithRoots sets explicit fully-qualified C# root type names for transitive closure resolution.
+func WithRoots(roots ...string) Option {
+	return func(c *Converter) {
+		c.roots = append([]string(nil), roots...)
+	}
+}
+
 // WithNamespaceMappings sets the namespace mappings
 func WithNamespaceMappings(mappings map[string]string) Option {
 	return func(c *Converter) {
