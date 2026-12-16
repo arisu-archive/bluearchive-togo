@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/sirupsen/logrus"
@@ -9,26 +10,132 @@ import (
 
 // Resolver handles type resolution and cross-reference discovery
 type Resolver struct {
-	registry          *Registry
-	namespaceMappings map[string]string
-	logger            *logrus.Logger
+	registry           *Registry
+	namespaceMappings  map[string]string
+	logger             *logrus.Logger
+	dependencyExpander DependencyExpander
+	memoryPackMode     bool
 }
 
-// ClassDependencyHook is consulted during cross-reference discovery to pull
-// in classes that are not reachable via outgoing type references — most
-// commonly subclasses of an abstract base whose JsonConverter handler emits a
-// polymorphic wrapper. Returns FQN keys ("Namespace.Name", or ".Name" for the
-// global namespace) to add to the reachability queue. nil-safe; ignored when
-// unset. Set from pkg/converter/jsonconv at init time to avoid an import cycle.
-var ClassDependencyHook func(class *ClassInfo, registry *Registry) []string
+// DependencyExpander returns additional registry keys required by source
+// semantics that are not visible through ordinary type references.
+type DependencyExpander func(class *ClassInfo, registry *Registry) []string
+
+// ResolverOption configures a Resolver.
+type ResolverOption func(*Resolver)
+
+// WithDependencyExpander configures explicit cross-reference expansion.
+func WithDependencyExpander(expand DependencyExpander) ResolverOption {
+	return func(r *Resolver) {
+		r.dependencyExpander = expand
+	}
+}
+
+// WithMemoryPackMode configures resolution rules for MemoryPack targets
+// (honoring [MemoryPackIgnore], [MemoryPackInclude], backing fields, and
+// ignoring non-union framework interfaces).
+func WithMemoryPackMode(enabled bool) ResolverOption {
+	return func(r *Resolver) {
+		r.memoryPackMode = enabled
+	}
+}
+
+// MemoryPackDependencies returns all [MemoryPackUnion] subtype keys declared on class.
+func MemoryPackDependencies(class *ClassInfo, registry *Registry) []string {
+	if class == nil || len(class.MemoryPackUnions) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(class.MemoryPackUnions))
+	dependencies := make([]string, 0, len(class.MemoryPackUnions))
+	for _, union := range class.MemoryPackUnions {
+		target, ok := resolveUnionTarget(registry, union.Type, class.Namespace, class.Usings, nil)
+		if !ok {
+			continue
+		}
+		key := qualifiedClassName(target)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		dependencies = append(dependencies, key)
+	}
+	sort.Strings(dependencies)
+	return dependencies
+}
+
+func resolveUnionTarget(
+	registry *Registry,
+	rawType string,
+	currentNamespace string,
+	usings []string,
+	namespaceMappings map[string]string,
+) (*ClassInfo, bool) {
+	name := strings.TrimSpace(rawType)
+	if name == "" {
+		return nil, false
+	}
+	if target, ok := registry.Lookup(name); ok {
+		return target, true
+	}
+	normalizedName := name
+	if strings.Contains(name, ".") && !strings.Contains(name, "<") {
+		normalizedName = strings.ReplaceAll(name, ".", "_")
+	}
+	if currentNamespace != "" {
+		if target, ok := registry.Lookup(currentNamespace + "." + name); ok {
+			return target, true
+		}
+		if normalizedName != name {
+			if target, ok := registry.Lookup(currentNamespace + "." + normalizedName); ok {
+				return target, true
+			}
+		}
+	}
+	if len(usings) > 0 {
+		var usingMatches []*ClassInfo
+		seen := make(map[string]bool)
+		for _, ns := range usings {
+			for _, candidate := range []string{ns + "." + name, ns + "." + normalizedName} {
+				if seen[candidate] {
+					continue
+				}
+				if target, ok := registry.Lookup(candidate); ok {
+					seen[candidate] = true
+					usingMatches = append(usingMatches, target)
+				}
+			}
+		}
+		if len(usingMatches) == 1 {
+			return usingMatches[0], true
+		}
+	}
+	if !strings.Contains(name, ".") {
+		if target, ok := registry.Lookup("." + name); ok && currentNamespace == "" {
+			return target, true
+		}
+	}
+	if target, err := registry.LookupByNameWithMappings(name, currentNamespace, namespaceMappings); err == nil {
+		return target, true
+	}
+	return nil, false
+}
 
 // NewResolver creates a new type resolver
-func NewResolver(registry *Registry, namespaceMappings map[string]string, logger *logrus.Logger) *Resolver {
-	return &Resolver{
+func NewResolver(
+	registry *Registry,
+	namespaceMappings map[string]string,
+	logger *logrus.Logger,
+	options ...ResolverOption,
+) *Resolver {
+	r := &Resolver{
 		registry:          registry,
 		namespaceMappings: namespaceMappings,
 		logger:            logger,
 	}
+	for _, option := range options {
+		option(r)
+	}
+	return r
 }
 
 // ResolveClasses filters classes by namespace and discovers cross-referenced types
@@ -48,6 +155,38 @@ func (r *Resolver) ResolveClasses(namespaceFilter string) ([]*ClassInfo, error) 
 	// but only includes those from namespaces that are NOT mapped
 	crossReferenced := r.discoverCrossReferences(filteredClasses)
 	return append(filteredClasses, crossReferenced...), nil
+}
+
+// ResolveRoots resolves explicit fully-qualified root C# types and discovers
+// their transitive closure (including dependency expander targets).
+func (r *Resolver) ResolveRoots(roots []string) ([]*ClassInfo, error) {
+	if len(roots) == 0 {
+		return nil, fmt.Errorf("at least one root type is required")
+	}
+	seen := make(map[string]struct{}, len(roots))
+	rootClasses := make([]*ClassInfo, 0, len(roots))
+	for _, raw := range roots {
+		root := strings.TrimSpace(raw)
+		if root == "" {
+			return nil, fmt.Errorf("root type name cannot be empty")
+		}
+		class, ok := r.registry.Lookup(root)
+		if !ok && !strings.Contains(root, ".") {
+			class, ok = r.registry.Lookup("." + root)
+		}
+		if !ok {
+			return nil, fmt.Errorf("root type %q not found in registry", root)
+		}
+		key := r.makeKey(class.Namespace, class.Name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		rootClasses = append(rootClasses, class)
+	}
+
+	crossReferenced := r.discoverCrossReferences(rootClasses)
+	return append(rootClasses, crossReferenced...), nil
 }
 
 // filterByNamespace filters classes matching the namespace pattern
@@ -105,8 +244,8 @@ func (r *Resolver) discoverCrossReferences(classes []*ClassInfo) []*ClassInfo {
 		referencedTypes := r.collectReferencedTypes(current)
 
 		// Per-converter dependency expansion (e.g. polymorphic wrapper subclasses).
-		if ClassDependencyHook != nil {
-			referencedTypes = append(referencedTypes, ClassDependencyHook(current, r.registry)...)
+		if r.dependencyExpander != nil {
+			referencedTypes = append(referencedTypes, r.dependencyExpander(current, r.registry)...)
 		}
 
 		// For each referenced type, check if it should be added
@@ -167,6 +306,9 @@ func (r *Resolver) discoverCrossReferences(classes []*ClassInfo) []*ClassInfo {
 
 // collectReferencedTypes extracts all type names referenced by a class
 func (r *Resolver) collectReferencedTypes(class *ClassInfo) []string {
+	if r.memoryPackMode {
+		return r.collectMemoryPackReferencedTypes(class)
+	}
 	typeNames := make([]string, 0)
 
 	// Collect from base types
@@ -174,19 +316,139 @@ func (r *Resolver) collectReferencedTypes(class *ClassInfo) []string {
 		typeNames = append(typeNames, r.extractTypeNames(baseType)...)
 	}
 
-	// Collect from fields
+	// Collect from fields (excluding JSON-ignored and compiler backing fields)
 	for _, field := range class.Fields {
+		if field.JsonIgnore || field.IsBackingField {
+			continue
+		}
+		if len(field.Modifiers) > 0 && !isSerializableMember(field.Modifiers, field.Tags) {
+			continue
+		}
 		typeNames = append(typeNames, r.extractTypeNames(field.Type)...)
 	}
 
-	// Collect from properties
+	// Collect from properties (excluding JSON-ignored)
 	for _, prop := range class.Properties {
+		if prop.JsonIgnore {
+			continue
+		}
+		if len(prop.Modifiers) > 0 && !isSerializableMember(prop.Modifiers, prop.Tags) {
+			continue
+		}
 		typeNames = append(typeNames, r.extractTypeNames(prop.Type)...)
 	}
 
 	// NOTE: Methods are NOT converted, so we don't collect types from methods
 
 	return typeNames
+}
+
+func (r *Resolver) collectMemoryPackReferencedTypes(class *ClassInfo) []string {
+	typeNames := make([]string, 0)
+
+	for _, baseType := range class.BaseTypes {
+		expr, err := ParseTypeExpr(baseType)
+		if err != nil {
+			continue
+		}
+		if expr.Kind != TypeNamed {
+			continue
+		}
+		if isMemoryPackFrameworkInterface(expr.Name) {
+			continue
+		}
+		switch expr.Name {
+		case "KeyedCollection":
+			if len(expr.Arguments) == 2 {
+				typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr.Arguments[1], class.Namespace, class.Usings, class.Name)...)
+			}
+			continue
+		case "Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection":
+			if len(expr.Arguments) == 1 {
+				typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr.Arguments[0], class.Namespace, class.Usings, class.Name)...)
+			}
+			continue
+		}
+		if target, ok := resolveUnionTarget(r.registry, expr.Name, class.Namespace, class.Usings, r.namespaceMappings); ok {
+			if target.IsInterface && len(target.MemoryPackUnions) == 0 {
+				continue
+			}
+			typeNames = append(typeNames, r.makeKey(target.Namespace, target.Name))
+		}
+	}
+
+	for _, member := range collectMemoryPackRawMembers(class, false) {
+		expr, err := ParseTypeExpr(member.sourceType)
+		if err != nil {
+			continue
+		}
+		typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr, class.Namespace, class.Usings, class.Name)...)
+	}
+
+	return typeNames
+}
+
+func (r *Resolver) extractTypeNamesFromExpr(expr TypeExpr, currentNamespace string, usings []string, currentClass string) []string {
+	switch expr.Kind {
+	case TypeNullable, TypeArray:
+		if expr.Element == nil {
+			return nil
+		}
+		return r.extractTypeNamesFromExpr(*expr.Element, currentNamespace, usings, currentClass)
+	case TypeNamed:
+		if len(expr.Arguments) > 0 {
+			var out []string
+			if !r.isGenericCollectionType(expr.Name) {
+				if target, ok := resolveUnionTarget(r.registry, expr.Name, currentNamespace, usings, r.namespaceMappings); ok {
+					out = append(out, r.makeKey(target.Namespace, target.Name))
+				}
+			}
+			for _, arg := range expr.Arguments {
+				out = append(out, r.extractTypeNamesFromExpr(arg, currentNamespace, usings, currentClass)...)
+			}
+			return out
+		}
+		if r.isPrimitiveType(expr.Name) || isUnityBuiltinType(expr.Name) {
+			return nil
+		}
+		if currentClass != "" {
+			if target, ok := resolveUnionTarget(r.registry, currentClass+"_"+expr.Name, currentNamespace, usings, r.namespaceMappings); ok {
+				return []string{r.makeKey(target.Namespace, target.Name)}
+			}
+		}
+		if target, ok := resolveUnionTarget(r.registry, expr.Name, currentNamespace, usings, r.namespaceMappings); ok {
+			return []string{r.makeKey(target.Namespace, target.Name)}
+		}
+	}
+	return nil
+}
+
+func isMemoryPackFrameworkInterface(name string) bool {
+	short := name
+	if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+		short = short[idx+1:]
+	}
+	switch short {
+	case "IMemoryPackable", "IMemoryPackFormatterRegister",
+		"IComparable", "IEquatable", "ICloneable", "IDisposable",
+		"IFormattable", "ISerializable":
+		return true
+	default:
+		return false
+	}
+}
+
+func isUnityBuiltinType(name string) bool {
+	switch name {
+	case "Vector2", "UnityEngine.Vector2",
+		"Vector3", "UnityEngine.Vector3",
+		"Vector4", "UnityEngine.Vector4",
+		"Quaternion", "UnityEngine.Quaternion",
+		"Color", "UnityEngine.Color":
+		return true
+	default:
+		return false
+	}
 }
 
 // extractTypeNames extracts fully qualified type names from a type string
@@ -331,6 +593,13 @@ func (r *Resolver) shouldSkipClass(class *ClassInfo) bool {
 		return true
 	}
 
+	// In MemoryPack mode, skip Il2Cpp generated formatter/compiler-generated helper classes
+	// (e.g., nested private FooFormatter : MemoryPackFormatter<Foo> and [CompilerGenerated] __c)
+	// when selecting via --namespace. Registry still retains all parsed classes for MP3 checks.
+	if r.memoryPackMode && isMemoryPackHelperClass(class) {
+		return true
+	}
+
 	// Skip classes with unresolved generic parameters (e.g., EventArgs<T> where T is not bound)
 	// Check if any property/field uses generic type parameters like T, TKey, TValue
 	for _, prop := range class.Properties {
@@ -348,6 +617,36 @@ func (r *Resolver) shouldSkipClass(class *ClassInfo) bool {
 		}
 	}
 
+	return false
+}
+
+func isMemoryPackHelperClass(class *ClassInfo) bool {
+	if class == nil || class.IsMemoryPackable || class.IsEnum {
+		return false
+	}
+	for _, attr := range class.Attributes {
+		short := attr
+		if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+			short = short[idx+1:]
+		}
+		short = strings.TrimSuffix(short, "Attribute")
+		if short == "CompilerGenerated" {
+			return true
+		}
+	}
+	for _, rawBase := range class.BaseTypes {
+		expr, err := ParseTypeExpr(rawBase)
+		if err != nil || expr.Kind != TypeNamed {
+			continue
+		}
+		short := expr.Name
+		if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+			short = short[idx+1:]
+		}
+		if short == "MemoryPackFormatter" || short == "MemoryPackCustomFormatterAttribute" {
+			return true
+		}
+	}
 	return false
 }
 

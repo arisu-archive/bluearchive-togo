@@ -5,6 +5,21 @@ import "github.com/sirupsen/logrus"
 // Option is a functional option for configuring the Converter
 type Option func(*Converter)
 
+// WithTargets sets the requested generation targets.
+func WithTargets(targets ...Target) Option {
+	return func(c *Converter) {
+		seen := make(map[Target]bool, len(targets))
+		c.targets = make([]Target, 0, len(targets))
+		for _, target := range targets {
+			if seen[target] {
+				continue
+			}
+			seen[target] = true
+			c.targets = append(c.targets, target)
+		}
+	}
+}
+
 // WithLogger sets the logger
 func WithLogger(logger *logrus.Logger) Option {
 	return func(c *Converter) {
@@ -23,6 +38,13 @@ func WithModulePath(modulePath string) Option {
 func WithNamespaceFilter(filter string) Option {
 	return func(c *Converter) {
 		c.namespaceFilter = filter
+	}
+}
+
+// WithRoots sets explicit fully-qualified C# root type names for transitive closure resolution.
+func WithRoots(roots ...string) Option {
+	return func(c *Converter) {
+		c.roots = append([]string(nil), roots...)
 	}
 }
 

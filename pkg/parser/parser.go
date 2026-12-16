@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
@@ -52,12 +53,25 @@ func (p *Parser) ParseFile(ctx context.Context, filepath string) ([]*types.Class
 
 // extractClasses recursively extracts class declarations from the AST
 func (p *Parser) extractClasses(node *sitter.Node, source []byte, currentNamespace string, classes *[]*types.ClassInfo) {
-	p.extractClassesWithParent(node, source, currentNamespace, "", classes)
+	p.extractClassesWithParent(node, source, currentNamespace, "", nil, classes)
 }
 
-// extractClassesWithParent recursively extracts class declarations, tracking parent class name for nested classes
-func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, currentNamespace string, parentClassName string, classes *[]*types.ClassInfo) {
+// extractClassesWithParent recursively extracts class declarations, tracking parent class name and enclosing using directives.
+func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, currentNamespace string, parentClassName string, usings []string, classes *[]*types.ClassInfo) {
 	nodeType := node.Type()
+
+	// Collect direct child using_directive nodes visible within this scope (compilation_unit or namespace_declaration).
+	scopeUsings := usings
+	if nodeType == "compilation_unit" || nodeType == "namespace_declaration" || nodeType == "declaration_list" {
+		for i := 0; i < int(node.ChildCount()); i++ {
+			child := node.Child(i)
+			if child.Type() == "using_directive" {
+				if ns := p.extractUsingNamespace(child, source); ns != "" {
+					scopeUsings = append(append([]string(nil), scopeUsings...), ns)
+				}
+			}
+		}
+	}
 
 	switch nodeType {
 	case "namespace_declaration":
@@ -68,7 +82,7 @@ func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, curr
 			// Recursively process children with new namespace context
 			for i := 0; i < int(node.ChildCount()); i++ {
 				child := node.Child(i)
-				p.extractClassesWithParent(child, source, namespace, "", classes)
+				p.extractClassesWithParent(child, source, namespace, "", scopeUsings, classes)
 			}
 		}
 		return
@@ -77,6 +91,9 @@ func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, curr
 		// Extract class/interface/struct/enum
 		class := p.extractClass(node, source, currentNamespace)
 		if class != nil && p.isValidIdentifier(class.Name) {
+			if len(scopeUsings) > 0 {
+				class.Usings = append([]string(nil), scopeUsings...)
+			}
 			// Handle nested classes - flatten with underscore
 			if parentClassName != "" {
 				class.Name = parentClassName + "_" + class.Name
@@ -88,7 +105,7 @@ func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, curr
 			if bodyNode != nil {
 				for i := 0; i < int(bodyNode.ChildCount()); i++ {
 					child := bodyNode.Child(i)
-					p.extractClassesWithParent(child, source, currentNamespace, class.Name, classes)
+					p.extractClassesWithParent(child, source, currentNamespace, class.Name, scopeUsings, classes)
 				}
 			}
 		}
@@ -98,8 +115,20 @@ func (p *Parser) extractClassesWithParent(node *sitter.Node, source []byte, curr
 	// Recursively process children
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
-		p.extractClassesWithParent(child, source, currentNamespace, parentClassName, classes)
+		p.extractClassesWithParent(child, source, currentNamespace, parentClassName, scopeUsings, classes)
 	}
+}
+
+func (p *Parser) extractUsingNamespace(node *sitter.Node, source []byte) string {
+	text := strings.TrimSpace(p.getNodeText(node, source))
+	text = strings.TrimPrefix(text, "global ")
+	text = strings.TrimPrefix(text, "using ")
+	text = strings.TrimSuffix(text, ";")
+	text = strings.TrimSpace(text)
+	if text == "" || strings.HasPrefix(text, "static ") || strings.Contains(text, "=") {
+		return ""
+	}
+	return text
 }
 
 // extractClass extracts ClassInfo from a class_declaration node
@@ -111,9 +140,10 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 	}
 	name := p.getNodeText(nameNode, source)
 
-	// Check if it's an interface or enum
+	// Check if it's an interface, enum, or struct
 	isInterface := node.Type() == "interface_declaration"
 	isEnum := node.Type() == "enum_declaration"
+	isStruct := node.Type() == "struct_declaration"
 
 	// Check if the class is abstract
 	isAbstract := false
@@ -130,6 +160,8 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 		Namespace:   namespace,
 		IsInterface: isInterface,
 		IsEnum:      isEnum,
+		IsStruct:    isStruct,
+		IsFlags:     p.hasExactAttribute(node, source, "Flags"),
 		IsAbstract:  isAbstract,
 		BaseTypes:   make([]string, 0),
 		Fields:      make([]types.FieldInfo, 0),
@@ -139,14 +171,30 @@ func (p *Parser) extractClass(node *sitter.Node, source []byte, namespace string
 	}
 
 	// Extract type-level [JsonConverter(typeof(X))] for both enums and reference
-	// classes. Stored as the short converter name so internal handlers can route
-	// (see pkg/converter/jsonconv).
+	// classes. Stored as the short converter name for target-neutral normalization
+	// in pkg/converter/types.
 	if arg, ok := p.extractAttributeArg(node, source, "JsonConverter"); ok {
 		class.JsonConverter = stripTypeofShortName(arg)
 	}
 
-	// For enums, extract enum members
+	// Extract MemoryPack type-level attributes.
+	if p.hasExactAttribute(node, source, "MemoryPackable") {
+		class.IsMemoryPackable = true
+		if arg, ok := p.extractAttributeArg(node, source, "MemoryPackable"); ok {
+			class.MemoryPackGenerateType = parseMemoryPackGenerateType(arg)
+		}
+	}
+	for _, arg := range p.extractAllAttributeArgs(node, source, "MemoryPackUnion") {
+		if union, ok := parseMemoryPackUnionArg(arg); ok {
+			class.MemoryPackUnions = append(class.MemoryPackUnions, union)
+		}
+	}
+	class.MemoryPackCustomFormatters = p.extractCustomFormatterAttributes(node, source)
+	class.Attributes = p.extractAttributeNames(node, source)
+
+	// For enums, extract underlying type (if any) and enum members
 	if isEnum {
+		class.EnumUnderlyingType = p.extractEnumUnderlyingType(node, source)
 		bodyNode := node.ChildByFieldName("body")
 		if bodyNode != nil {
 			p.extractEnumMembers(bodyNode, source, class)
@@ -188,18 +236,91 @@ func (p *Parser) extractBaseTypes(node *sitter.Node, source []byte, baseTypes *[
 
 // extractMembers extracts fields, properties, and methods
 func (p *Parser) extractMembers(bodyNode *sitter.Node, source []byte, class *types.ClassInfo) {
+	declOrder := 0
+	var memberMeta []types.MemberRVAMeta
+	trackRVA := class != nil && class.IsStruct && class.IsMemoryPackable && !class.IsEnum && !class.IsInterface
+
 	for i := 0; i < int(bodyNode.ChildCount()); i++ {
 		member := bodyNode.Child(i)
 
 		switch member.Type() {
 		case "field_declaration":
-			p.extractField(member, source, class)
+			p.extractField(member, source, class, &declOrder)
 		case "property_declaration":
-			p.extractProperty(member, source, class)
+			before := len(class.Properties)
+			p.extractProperty(member, source, class, &declOrder)
+			if trackRVA {
+				if ranges := parseTrailingRVARanges(member, source); len(ranges) > 0 {
+					propIdx := -1
+					if len(class.Properties) == before+1 {
+						propIdx = before
+					}
+					memberMeta = append(memberMeta, types.MemberRVAMeta{
+						PropIndex:   propIdx,
+						MethodIndex: -1,
+						Ranges:      ranges,
+					})
+				}
+			}
 		case "method_declaration":
+			before := len(class.Methods)
 			p.extractMethod(member, source, class)
+			if trackRVA {
+				if ranges := parseTrailingRVARanges(member, source); len(ranges) > 0 {
+					methodIdx := -1
+					if len(class.Methods) == before+1 {
+						methodIdx = before
+					}
+					memberMeta = append(memberMeta, types.MemberRVAMeta{
+						PropIndex:   -1,
+						MethodIndex: methodIdx,
+						Ranges:      ranges,
+					})
+				}
+			}
+		case "constructor_declaration", "destructor_declaration", "operator_declaration",
+			"conversion_operator_declaration", "indexer_declaration", "event_declaration":
+			if trackRVA {
+				if ranges := parseTrailingRVARanges(member, source); len(ranges) > 0 {
+					memberMeta = append(memberMeta, types.MemberRVAMeta{
+						PropIndex:   -1,
+						MethodIndex: -1,
+						Ranges:      ranges,
+					})
+				}
+			}
 		}
 	}
+
+	if trackRVA {
+		types.InferDiffableStructMemberOrder(class, memberMeta)
+	}
+}
+
+// extractEnumUnderlyingType extracts the explicit underlying integer type on an enum declaration (e.g., ": byte").
+func (p *Parser) extractEnumUnderlyingType(node *sitter.Node, source []byte) string {
+	sawColon := false
+	for i := 0; i < int(node.ChildCount()); i++ {
+		child := node.Child(i)
+		switch child.Type() {
+		case "base_list":
+			var bases []string
+			p.extractBaseTypes(child, source, &bases)
+			if len(bases) > 0 {
+				return bases[0]
+			}
+		case ":":
+			sawColon = true
+		default:
+			if sawColon && child.Type() != "enum_member_declaration_list" && child.Type() != "{" {
+				text := strings.TrimSpace(p.getNodeText(child, source))
+				if text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // extractEnumMembers extracts enum member declarations
@@ -232,18 +353,22 @@ func (p *Parser) extractEnumMembers(bodyNode *sitter.Node, source []byte, class 
 }
 
 // extractField extracts field information
-func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.ClassInfo) {
-	// Skip fields with [JsonIgnore] attribute
-	if p.hasAttribute(node, source, "JsonIgnore") {
-		return
+func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.ClassInfo, declOrder *int) {
+	jsonIgnore := p.hasExactAttribute(node, source, "JsonIgnore")
+	mpIgnore := p.hasExactAttribute(node, source, "MemoryPackIgnore")
+	mpInclude := p.hasExactAttribute(node, source, "MemoryPackInclude")
+	hasMPOrder, mpOrder := p.extractMemoryPackOrder(node, source)
+	var mpCustomFormatter string
+	if formatters := p.extractCustomFormatterAttributes(node, source); len(formatters) > 0 {
+		mpCustomFormatter = formatters[0]
 	}
+	fieldAttrs := p.extractAttributeNames(node, source)
 
 	// Include non-public fields if they have [JsonProperty]
 	// This matches Newtonsoft.Json behavior where a private field annotated with [JsonProperty]
 	// is still serialized.
-	hasJsonProperty := p.hasAttribute(node, source, "JsonProperty")
+	hasJsonProperty := p.hasExactAttribute(node, source, "JsonProperty")
 
-	// Only include public fields unless explicitly opted-in via [JsonProperty]
 	modifiers := p.extractModifiers(node, source)
 	// In C#, interface members are implicitly public.
 	if class != nil && class.IsInterface && len(modifiers) == 0 {
@@ -268,9 +393,6 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 			isOverride = true
 		}
 	}
-	if !isPublic && !hasJsonProperty {
-		return
-	}
 
 	// Skip override fields as they are inherited members
 	if isOverride {
@@ -284,6 +406,11 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 
 	// Skip static readonly fields as they are typically constants or configurations
 	if isStatic && isReadonly {
+		return
+	}
+
+	// Skip static non-public fields that have no serialization opt-in
+	if isStatic && !isPublic && !hasJsonProperty && !mpInclude {
 		return
 	}
 
@@ -336,6 +463,14 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 
 		if nameNode != nil {
 			fieldName := p.getNodeText(nameNode, source)
+			backingPropName, isBackingField := parseBackingFieldName(fieldName)
+			// Keep public fields, [JsonProperty]/[MemoryPackInclude] fields, backing fields,
+			// and private instance fields on structs (needed for transitive unmanaged checks).
+			if !isPublic && !hasJsonProperty && !mpInclude && !isBackingField && (class == nil || !class.IsStruct || isStatic) {
+				continue
+			}
+			order := *declOrder
+			*declOrder++
 			tags := make([]string, 0)
 			if hasJsonProperty {
 				tags = append(tags, "JsonProperty")
@@ -356,31 +491,46 @@ func (p *Parser) extractField(node *sitter.Node, source []byte, class *types.Cla
 				}
 			}
 			class.Fields = append(class.Fields, types.FieldInfo{
-				Name:                fieldName,
-				Type:                fieldType,
-				Tags:                tags,
-				Modifiers:           modifiers,
-				DefaultValue:        defaultValue,
-				JsonConverter:       jsonConverter,
-				JsonName:            jsonName,
-				JsonNullHandling:    jsonNullHandling,
-				JsonDefaultHandling: jsonDefaultHandling,
+				Name:                      fieldName,
+				Type:                      fieldType,
+				Tags:                      tags,
+				Attributes:                append([]string(nil), fieldAttrs...),
+				Modifiers:                 modifiers,
+				DeclOrder:                 order,
+				DefaultValue:              defaultValue,
+				JsonConverter:             jsonConverter,
+				JsonIgnore:                jsonIgnore,
+				MemoryPackIgnore:          mpIgnore,
+				MemoryPackInclude:         mpInclude,
+				HasMemoryPackOrder:        hasMPOrder,
+				MemoryPackOrder:           mpOrder,
+				MemoryPackCustomFormatter: mpCustomFormatter,
+				IsBackingField:            isBackingField,
+				BackingPropertyName:       backingPropName,
+				JsonName:                  jsonName,
+				JsonNullHandling:          jsonNullHandling,
+				JsonDefaultHandling:       jsonDefaultHandling,
 			})
 		}
 	}
 }
 
 // extractProperty extracts property information
-func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.ClassInfo) {
-	// Skip properties with [JsonIgnore] attribute
-	if p.hasAttribute(node, source, "JsonIgnore") {
-		return
+func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.ClassInfo, declOrder *int) {
+	jsonIgnore := p.hasExactAttribute(node, source, "JsonIgnore")
+	mpIgnore := p.hasExactAttribute(node, source, "MemoryPackIgnore")
+	mpInclude := p.hasExactAttribute(node, source, "MemoryPackInclude")
+	hasMPOrder, mpOrder := p.extractMemoryPackOrder(node, source)
+	var mpCustomFormatter string
+	if formatters := p.extractCustomFormatterAttributes(node, source); len(formatters) > 0 {
+		mpCustomFormatter = formatters[0]
 	}
+	propAttrs := p.extractAttributeNames(node, source)
 
-	// Include non-public properties if they have [JsonProperty]
-	hasJsonProperty := p.hasAttribute(node, source, "JsonProperty")
+	// Include non-public properties if they have [JsonProperty] or [MemoryPackInclude]
+	hasJsonProperty := p.hasExactAttribute(node, source, "JsonProperty")
 
-	// Only include public properties unless explicitly opted-in via [JsonProperty],
+	// Only include public properties unless explicitly opted-in via [JsonProperty] or [MemoryPackInclude],
 	// and skip override properties
 	modifiers := p.extractModifiers(node, source)
 	// In C#, interface members are implicitly public.
@@ -401,8 +551,8 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 		}
 	}
 
-	// Skip non-public properties unless explicitly opted-in via [JsonProperty]
-	if !isPublic && !hasJsonProperty {
+	// Skip non-public properties unless explicitly opted-in
+	if !isPublic && !hasJsonProperty && !mpInclude {
 		return
 	}
 
@@ -449,6 +599,8 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 		}
 	}
 
+	order := *declOrder
+	*declOrder++
 	tags := make([]string, 0)
 	if hasJsonProperty {
 		tags = append(tags, "JsonProperty")
@@ -469,24 +621,35 @@ func (p *Parser) extractProperty(node *sitter.Node, source []byte, class *types.
 		}
 	}
 	class.Properties = append(class.Properties, types.PropertyInfo{
-		Name:                propName,
-		Type:                propType,
-		Tags:                tags,
-		Modifiers:           modifiers,
-		HasGetter:           hasGetter,
-		HasSetter:           hasSetter,
-		DefaultValue:        defaultValue,
-		JsonConverter:       jsonConverter,
-		JsonName:            jsonName,
-		JsonNullHandling:    jsonNullHandling,
-		JsonDefaultHandling: jsonDefaultHandling,
+		Name:                      propName,
+		Type:                      propType,
+		Tags:                      tags,
+		Attributes:                propAttrs,
+		Modifiers:                 modifiers,
+		DeclOrder:                 order,
+		HasGetter:                 hasGetter,
+		HasSetter:                 hasSetter,
+		DefaultValue:              defaultValue,
+		JsonConverter:             jsonConverter,
+		JsonIgnore:                jsonIgnore,
+		MemoryPackIgnore:          mpIgnore,
+		MemoryPackInclude:         mpInclude,
+		HasMemoryPackOrder:        hasMPOrder,
+		MemoryPackOrder:           mpOrder,
+		MemoryPackCustomFormatter: mpCustomFormatter,
+		JsonName:                  jsonName,
+		JsonNullHandling:          jsonNullHandling,
+		JsonDefaultHandling:       jsonDefaultHandling,
 	})
 }
 
 // extractMethod extracts method signature information
 func (p *Parser) extractMethod(node *sitter.Node, source []byte, class *types.ClassInfo) {
-	// Get return type
-	returnTypeNode := node.ChildByFieldName("type")
+	// Get return type (tree-sitter-c-sharp uses "returns"; fall back to "type")
+	returnTypeNode := node.ChildByFieldName("returns")
+	if returnTypeNode == nil {
+		returnTypeNode = node.ChildByFieldName("type")
+	}
 	returnType := ""
 	if returnTypeNode != nil {
 		returnType = p.getNodeText(returnTypeNode, source)
@@ -558,45 +721,55 @@ func (p *Parser) getNodeText(node *sitter.Node, source []byte) string {
 	return string(source[node.StartByte():node.EndByte()])
 }
 
-// hasAttribute checks if a node has a specific attribute (e.g., "JsonIgnore")
-func (p *Parser) hasAttribute(node *sitter.Node, source []byte, attrName string) bool {
-	// First, check if the node itself has an attribute_list child
+// attributeListsForNode returns attribute_list nodes attached to node (both its own
+// children and immediately contiguous preceding attribute_list siblings).
+func (p *Parser) attributeListsForNode(node *sitter.Node) []*sitter.Node {
+	var lists []*sitter.Node
+	if parent := node.Parent(); parent != nil {
+		nodeIdx := -1
+		for i := 0; i < int(parent.ChildCount()); i++ {
+			if parent.Child(i).Equal(node) {
+				nodeIdx = i
+				break
+			}
+		}
+		if nodeIdx > 0 {
+			var preceding []*sitter.Node
+			for i := nodeIdx - 1; i >= 0; i-- {
+				child := parent.Child(i)
+				if child.Type() == "attribute_list" {
+					preceding = append(preceding, child)
+					continue
+				}
+				if child.Type() == "comment" {
+					continue
+				}
+				break
+			}
+			for i := len(preceding) - 1; i >= 0; i-- {
+				lists = append(lists, preceding[i])
+			}
+		}
+	}
 	for i := 0; i < int(node.ChildCount()); i++ {
 		child := node.Child(i)
 		if child.Type() == "attribute_list" {
-			text := p.getNodeText(child, source)
-			if strings.Contains(text, attrName) {
+			lists = append(lists, child)
+		}
+	}
+	return lists
+}
+
+// hasExactAttribute checks if a node has an attribute whose short identifier
+// matches attrName (or attrName+"Attribute").
+func (p *Parser) hasExactAttribute(node *sitter.Node, source []byte, attrName string) bool {
+	for _, listNode := range p.attributeListsForNode(node) {
+		for _, attr := range p.attributesInList(listNode, source) {
+			if matchesAttributeName(attr.name, attrName) {
 				return true
 			}
 		}
 	}
-
-	// Check previous siblings for attribute_list
-	parent := node.Parent()
-	if parent == nil {
-		return false
-	}
-
-	// Iterate through parent's children to find attributes before this node
-	foundNode := false
-	for i := 0; i < int(parent.ChildCount()); i++ {
-		child := parent.Child(i)
-
-		// Check if this is an attribute_list that comes before our node
-		if child.Type() == "attribute_list" && !foundNode {
-			text := p.getNodeText(child, source)
-			// Simple check: does the attribute list contain the attribute name?
-			if strings.Contains(text, attrName) {
-				return true
-			}
-		}
-
-		// Mark when we reach the target node
-		if child.Equal(node) {
-			foundNode = true
-		}
-	}
-
 	return false
 }
 
@@ -604,100 +777,186 @@ func (p *Parser) hasAttribute(node *sitter.Node, source []byte, attrName string)
 // attribute, e.g. for `[DefaultValue(-1)]` and attrName="DefaultValue" it
 // returns ("-1", true). For `[DefaultValue("foo")]` it returns (`"foo"`, true).
 // Returns ("", false) when the attribute is absent or has no argument list.
-//
-// Searches the same locations as hasAttribute: the node's own attribute_list
-// children plus attribute_lists that appear before the node in its parent.
 func (p *Parser) extractAttributeArg(node *sitter.Node, source []byte, attrName string) (string, bool) {
-	check := func(listNode *sitter.Node) (string, bool) {
-		text := p.getNodeText(listNode, source)
-		return findAttributeArg(text, attrName)
-	}
-
-	for i := 0; i < int(node.ChildCount()); i++ {
-		child := node.Child(i)
-		if child.Type() == "attribute_list" {
-			if arg, ok := check(child); ok {
-				return arg, true
-			}
-		}
-	}
-
-	parent := node.Parent()
-	if parent == nil {
+	args := p.extractAllAttributeArgs(node, source, attrName)
+	if len(args) == 0 {
 		return "", false
 	}
+	return args[0], true
+}
 
-	foundNode := false
-	for i := 0; i < int(parent.ChildCount()); i++ {
-		child := parent.Child(i)
-		if child.Type() == "attribute_list" && !foundNode {
-			if arg, ok := check(child); ok {
-				return arg, true
+// extractAllAttributeArgs returns the raw argument strings of every matching
+// attribute on node in declaration order.
+func (p *Parser) extractAllAttributeArgs(node *sitter.Node, source []byte, attrName string) []string {
+	var args []string
+	for _, listNode := range p.attributeListsForNode(node) {
+		for _, attr := range p.attributesInList(listNode, source) {
+			if matchesAttributeName(attr.name, attrName) && attr.hasArgs {
+				args = append(args, attr.args)
 			}
 		}
-		if child.Equal(node) {
-			foundNode = true
+	}
+	return args
+}
+
+// extractMemoryPackOrder parses [MemoryPackOrder(n)] on a member node.
+func (p *Parser) extractMemoryPackOrder(node *sitter.Node, source []byte) (bool, int) {
+	if !p.hasExactAttribute(node, source, "MemoryPackOrder") {
+		return false, 0
+	}
+	arg, ok := p.extractAttributeArg(node, source, "MemoryPackOrder")
+	if !ok {
+		return true, 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(arg))
+	if err != nil {
+		return true, 0
+	}
+	return true, n
+}
+
+// extractAttributeNames returns all attribute names attached to node.
+func (p *Parser) extractAttributeNames(node *sitter.Node, source []byte) []string {
+	var names []string
+	for _, listNode := range p.attributeListsForNode(node) {
+		for _, attr := range p.attributesInList(listNode, source) {
+			names = append(names, attr.name)
+		}
+	}
+	return names
+}
+
+// extractCustomFormatterAttributes returns non-generated MemoryPack custom formatter
+// attribute names found on node (e.g., [MemoryPackCustomFormatter], [MemoryPackFormatter],
+// or custom [*Formatter] attributes excluding JsonConverter).
+func (p *Parser) extractCustomFormatterAttributes(node *sitter.Node, source []byte) []string {
+	var found []string
+	for _, listNode := range p.attributeListsForNode(node) {
+		for _, attr := range p.attributesInList(listNode, source) {
+			short := shortAttributeName(attr.name)
+			if short == "MemoryPackCustomFormatter" ||
+				short == "MemoryPackFormatter" ||
+				(strings.HasSuffix(short, "Formatter") && short != "JsonConverter") {
+				found = append(found, attr.name)
+			}
+		}
+	}
+	return found
+}
+
+type parsedAttribute struct {
+	name    string
+	args    string
+	hasArgs bool
+}
+
+func (p *Parser) attributesInList(listNode *sitter.Node, source []byte) []parsedAttribute {
+	var result []parsedAttribute
+	for i := 0; i < int(listNode.ChildCount()); i++ {
+		child := listNode.Child(i)
+		if child.Type() != "attribute" {
+			continue
+		}
+		nameNode := child.ChildByFieldName("name")
+		if nameNode == nil {
+			continue
+		}
+		name := strings.TrimSpace(p.getNodeText(nameNode, source))
+		if name == "" {
+			continue
+		}
+		// Strip generic type params on attribute name if present (e.g. MemoryPackCustomFormatter<T>).
+		if idx := strings.IndexByte(name, '<'); idx >= 0 {
+			name = strings.TrimSpace(name[:idx])
+		}
+		attr := parsedAttribute{name: name}
+		for j := 0; j < int(child.ChildCount()); j++ {
+			sub := child.Child(j)
+			if sub.Type() == "attribute_argument_list" {
+				raw := strings.TrimSpace(p.getNodeText(sub, source))
+				if strings.HasPrefix(raw, "(") && strings.HasSuffix(raw, ")") {
+					attr.args = strings.TrimSpace(raw[1 : len(raw)-1])
+					attr.hasArgs = true
+				}
+				break
+			}
+		}
+		result = append(result, attr)
+	}
+	return result
+}
+
+func shortAttributeName(name string) string {
+	s := strings.TrimSpace(name)
+	if idx := strings.LastIndexByte(s, '.'); idx >= 0 {
+		s = s[idx+1:]
+	}
+	s = strings.TrimSuffix(s, "Attribute")
+	return s
+}
+
+func matchesAttributeName(actual, want string) bool {
+	return shortAttributeName(actual) == shortAttributeName(want)
+}
+
+func parseBackingFieldName(fieldName string) (string, bool) {
+	if strings.HasPrefix(fieldName, "_") && strings.HasSuffix(fieldName, "_k__BackingField") {
+		prop := fieldName[1 : len(fieldName)-len("_k__BackingField")]
+		if prop != "" {
+			return prop, true
+		}
+	}
+	if strings.HasSuffix(fieldName, "k__BackingField") {
+		prop := strings.TrimSuffix(fieldName, "k__BackingField")
+		prop = strings.Trim(prop, "<>_")
+		if prop != "" {
+			return prop, true
 		}
 	}
 	return "", false
 }
 
-// findAttributeArg scans an attribute_list text (e.g. `[JsonProperty, DefaultValue(-1)]`)
-// for an attribute named attrName and returns the raw argument text inside its
-// outermost parentheses, balancing nested () "" ” so commas inside literals or
-// nested constructors don't terminate the scan early.
-func findAttributeArg(text, attrName string) (string, bool) {
-	for i := 0; i+len(attrName) <= len(text); i++ {
-		if text[i:i+len(attrName)] != attrName {
+func parseMemoryPackGenerateType(arg string) string {
+	for _, chunk := range splitTopLevelCommas(arg) {
+		chunk = strings.TrimSpace(chunk)
+		if chunk == "" {
 			continue
 		}
-		// Ensure the match is a whole identifier (preceded by non-identifier char,
-		// followed by '(' optionally after whitespace).
-		if i > 0 && isIdentChar(text[i-1]) {
-			continue
+		if _, val, ok := strings.Cut(chunk, "="); ok {
+			chunk = strings.TrimSpace(val)
 		}
-		j := i + len(attrName)
-		for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
-			j++
+		if strings.Contains(chunk, "GenerateType.") {
+			return stripEnumQualifier(chunk)
 		}
-		if j >= len(text) || text[j] != '(' {
-			continue
-		}
-		// Walk balanced parens from j.
-		depth := 0
-		start := j + 1
-		inStr := byte(0)
-		for k := j; k < len(text); k++ {
-			c := text[k]
-			if inStr != 0 {
-				if c == '\\' && k+1 < len(text) {
-					k++
-					continue
-				}
-				if c == inStr {
-					inStr = 0
-				}
-				continue
-			}
-			switch c {
-			case '"', '\'':
-				inStr = c
-			case '(':
-				depth++
-			case ')':
-				depth--
-				if depth == 0 {
-					return strings.TrimSpace(text[start:k]), true
-				}
-			}
-		}
-		return "", false
 	}
-	return "", false
+	return stripEnumQualifier(arg)
 }
 
-func isIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+func parseMemoryPackUnionArg(arg string) (types.MemoryPackUnion, bool) {
+	parts := splitTopLevelCommas(arg)
+	if len(parts) < 2 {
+		return types.MemoryPackUnion{}, false
+	}
+	tagVal, err := strconv.ParseUint(strings.TrimSpace(parts[0]), 0, 16)
+	if err != nil {
+		return types.MemoryPackUnion{}, false
+	}
+	subType := stripTypeof(parts[1])
+	if subType == "" {
+		return types.MemoryPackUnion{}, false
+	}
+	return types.MemoryPackUnion{
+		Tag:  uint16(tagVal),
+		Type: subType,
+	}, true
+}
+
+func stripTypeof(arg string) string {
+	s := strings.TrimSpace(arg)
+	if strings.HasPrefix(s, "typeof(") && strings.HasSuffix(s, ")") {
+		s = strings.TrimSpace(s[len("typeof(") : len(s)-1])
+	}
+	return s
 }
 
 // stripTypeofShortName extracts the short type name from a `typeof(X)` argument.
@@ -849,4 +1108,66 @@ func (p *Parser) isValidIdentifier(name string) bool {
 		return false
 	}
 	return true
+}
+
+func parseTrailingRVARanges(node *sitter.Node, source []byte) []types.RVARange {
+	start := int(node.EndByte())
+	if start < 0 || start >= len(source) {
+		return nil
+	}
+	end := start
+	for end < len(source) && source[end] != '\n' && source[end] != '\r' {
+		end++
+	}
+	rest := strings.TrimSpace(string(source[start:end]))
+	if !strings.HasPrefix(rest, "//") {
+		return nil
+	}
+	comment := strings.TrimSpace(strings.TrimPrefix(rest, "//"))
+	if comment == "" {
+		return nil
+	}
+	tokens := strings.Fields(comment)
+	if len(tokens) == 0 {
+		return nil
+	}
+	ranges := make([]types.RVARange, 0, len(tokens))
+	for _, tok := range tokens {
+		r, ok := parseRVARangeToken(tok)
+		if !ok {
+			return nil
+		}
+		ranges = append(ranges, r)
+	}
+	return ranges
+}
+
+func parseRVARangeToken(tok string) (types.RVARange, bool) {
+	rawStart, rawEnd, ok := strings.Cut(tok, "-")
+	if !ok || strings.Contains(rawEnd, "-") {
+		return types.RVARange{}, false
+	}
+	s, ok := parseHexAddress(rawStart)
+	if !ok {
+		return types.RVARange{}, false
+	}
+	e, ok := parseHexAddress(rawEnd)
+	if !ok {
+		return types.RVARange{}, false
+	}
+	if s == 0 || e <= s {
+		return types.RVARange{}, false
+	}
+	return types.RVARange{Start: s, End: e}, true
+}
+
+func parseHexAddress(s string) (uint64, bool) {
+	if len(s) < 3 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X') {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[2:], 16, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }

@@ -1,0 +1,192 @@
+package python
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/arisu-archive/bluearchive-togo/pkg/converter/types"
+)
+
+const (
+	tbgEncounterDBPolyName = "TBGEncounterDBPoly"
+)
+
+type specialResult struct {
+	Handled bool
+	Code    string
+	Imports []string
+}
+
+func emitSpecialClass(declaration *types.Declaration) (specialResult, error) {
+	switch declaration.Converter {
+	case types.ConverterNone, types.ConverterStringEnum, types.ConverterTBGEncounterDB:
+		return specialResult{}, nil
+	case types.ConverterKillLogCollection:
+		return specialResult{Handled: true, Code: emitKillLogCollection(declaration.Name)}, nil
+	default:
+		return specialResult{}, fmt.Errorf("unsupported converter %d on class %s", declaration.Converter, declaration.QualifiedName())
+	}
+}
+
+func emitSpecialFieldMethods(className string, member types.Member, mappedType string) (string, []string, error) {
+	switch member.Converter {
+	case types.ConverterNone, types.ConverterStringEnum, types.ConverterTBGEncounterDB:
+		return "", nil, nil
+	case types.ConverterVector:
+		return emitVectorField(className, member.Name, mappedType)
+	case types.ConverterTBGHexLocation:
+		return emitHexField(className, member.Name, mappedType)
+	case types.ConverterJSONString:
+		return emitJSONStringField(member.Name), []string{"import json as _json"}, nil
+	default:
+		return "", nil, fmt.Errorf("unsupported converter %d on %s.%s", member.Converter, className, member.Name)
+	}
+}
+
+func emitVectorField(className, fieldName, mappedType string) (string, []string, error) {
+	componentsByType := map[string][]string{
+		"Vector2": {"x", "y"},
+		"Vector3": {"x", "y", "z"},
+		"Vector4": {"x", "y", "z", "w"},
+	}
+	components, ok := componentsByType[mappedType]
+	if !ok {
+		return "", nil, fmt.Errorf(
+			"unsupported JsonConverter %q on %s.%s: mapped type %q (expected Vector2/Vector3/Vector4)",
+			"VectorConverter", className, fieldName, mappedType,
+		)
+	}
+
+	name := pythonIdentifier(fieldName)
+	aliases := make([]string, len(components))
+	serialized := make([]string, len(components))
+	for i, component := range components {
+		aliases[i] = fmt.Sprintf("%q: value[%d]", strings.ToUpper(component), i)
+		serialized[i] = "value." + component
+	}
+
+	var source strings.Builder
+	fmt.Fprintf(&source, "    @field_validator(%q, mode=\"before\")\n", name)
+	source.WriteString("    @classmethod\n")
+	fmt.Fprintf(&source, "    def _validate_%s(cls, value):\n", name)
+	fmt.Fprintf(&source, "        if isinstance(value, (list, tuple)) and len(value) == %d:\n", len(components))
+	fmt.Fprintf(&source, "            return {%s}\n", strings.Join(aliases, ", "))
+	source.WriteString("        return value\n\n")
+	fmt.Fprintf(&source, "    @field_serializer(%q)\n", name)
+	fmt.Fprintf(&source, "    def _serialize_%s(self, value: %s):\n", name, mappedType)
+	fmt.Fprintf(&source, "        return [%s]", strings.Join(serialized, ", "))
+	return source.String(), nil, nil
+}
+
+func emitHexField(className, fieldName, mappedType string) (string, []string, error) {
+	if mappedType != "HexLocation" {
+		return "", nil, fmt.Errorf(
+			"unsupported JsonConverter %q on %s.%s: mapped type %q (expected HexLocation)",
+			"TBGHexLocationConverter", className, fieldName, mappedType,
+		)
+	}
+
+	name := pythonIdentifier(fieldName)
+	var source strings.Builder
+	fmt.Fprintf(&source, "    @field_validator(%q, mode=\"before\")\n", name)
+	source.WriteString("    @classmethod\n")
+	fmt.Fprintf(&source, "    def _validate_%s(cls, value):\n", name)
+	source.WriteString("        if isinstance(value, str):\n")
+	source.WriteString("            parts = [part.strip() for part in value.split(\",\")]\n")
+	source.WriteString("            if len(parts) != 3:\n")
+	source.WriteString("                raise ValueError(\"HexLocation expects three comma-separated components\")\n")
+	source.WriteString("            return {\"X\": int(parts[0]), \"Y\": int(parts[1]), \"Z\": int(parts[2])}\n")
+	source.WriteString("        return value\n\n")
+	fmt.Fprintf(&source, "    @field_serializer(%q)\n", name)
+	fmt.Fprintf(&source, "    def _serialize_%s(self, value: HexLocation):\n", name)
+	source.WriteString("        return f\"{value.x},{value.y},{value.z}\"")
+	return source.String(), nil, nil
+}
+
+func emitJSONStringField(fieldName string) string {
+	name := pythonIdentifier(fieldName)
+	var source strings.Builder
+	fmt.Fprintf(&source, "    @field_validator(%q, mode=\"before\")\n", name)
+	source.WriteString("    @classmethod\n")
+	fmt.Fprintf(&source, "    def _validate_%s(cls, value):\n", name)
+	source.WriteString("        return _json.loads(value) if isinstance(value, str) else value\n\n")
+	fmt.Fprintf(&source, "    @field_serializer(%q)\n", name)
+	fmt.Fprintf(&source, "    def _serialize_%s(self, value):\n", name)
+	source.WriteString("        payload = value.model_dump(by_alias=True) if isinstance(value, BaseModel) else value\n")
+	source.WriteString("        return _json.dumps(payload, separators=(\",\", \":\"))")
+	return source.String()
+}
+
+func emitKillLogCollection(name string) string {
+	return fmt.Sprintf(`class %s(RootModel[list[KillLog]]):
+    @model_validator(mode="before")
+    @classmethod
+    def _from_wire(cls, value):
+        if isinstance(value, dict):
+            return [{"Frame": frame, "EntityId": {"UniqueId": int(key)}} for key, frame in value.items()]
+        return value
+
+    @model_serializer
+    def _to_wire(self):
+        return {
+            str(item.entity_id.unique_id): item.frame
+            for item in self.root
+            if item.entity_id is not None
+        }`, name)
+}
+
+func selectedTBGEncounterPoly(declarations []*types.Declaration) (specialResult, error) {
+	var base *types.Declaration
+	var spec *types.PolymorphicSpec
+	for _, declaration := range declarations {
+		if declaration.Converter != types.ConverterTBGEncounterDB ||
+			declaration.Polymorphic == nil || len(declaration.Polymorphic.Cases) == 0 {
+			continue
+		}
+		if base != nil {
+			return specialResult{}, fmt.Errorf(
+				"multiple selected classes require %s: %s and %s",
+				tbgEncounterDBPolyName, base.QualifiedName(), declaration.QualifiedName(),
+			)
+		}
+		base = declaration
+		spec = declaration.Polymorphic
+	}
+	if base == nil {
+		return specialResult{}, nil
+	}
+	return specialResult{Handled: true, Code: emitTBGEncounterPoly(spec.Cases)}, nil
+}
+
+func emitTBGEncounterPoly(cases []types.PolymorphicCase) string {
+	names := make([]string, len(cases))
+	for i, polymorphicCase := range cases {
+		names[i] = polymorphicCase.ClassName
+	}
+	sort.Strings(names)
+
+	var source strings.Builder
+	fmt.Fprintf(&source, "class %s(RootModel[%s]):\n", tbgEncounterDBPolyName, strings.Join(names, " | "))
+	source.WriteString("    @model_validator(mode=\"before\")\n")
+	source.WriteString("    @classmethod\n")
+	source.WriteString("    def _dispatch(cls, value):\n")
+	source.WriteString("        if isinstance(value, BaseModel):\n")
+	source.WriteString("            return value\n")
+	source.WriteString("        if not isinstance(value, dict):\n")
+	fmt.Fprintf(&source, "            raise ValueError(%q)\n", tbgEncounterDBPolyName+" expects an object")
+	source.WriteString("        model_type = {\n")
+	for _, polymorphicCase := range cases {
+		for _, discriminator := range polymorphicCase.Discriminators {
+			fmt.Fprintf(&source, "            %d: %s,\n", discriminator, polymorphicCase.ClassName)
+		}
+	}
+	source.WriteString("        }.get(value.get(\"type\"))\n")
+	source.WriteString("        if model_type is None:\n")
+	source.WriteString("            raise ValueError(f\"TBGEncounterDBPoly: unknown type {value.get('type')!r}\")\n")
+	source.WriteString("        return model_type.model_validate(value)\n\n")
+	source.WriteString("    @model_serializer\n")
+	source.WriteString("    def _to_wire(self):\n")
+	source.WriteString("        return self.root.model_dump(by_alias=True)")
+	return source.String()
+}
