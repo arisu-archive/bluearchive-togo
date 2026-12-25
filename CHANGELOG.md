@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.1](https://github.com/arisu-archive/bluearchive-togo/compare/v1.9.0...v1.9.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **resolver:** find types in the order of C# instead of guessing by name ([309aee7](https://github.com/arisu-archive/bluearchive-togo/commit/309aee79d6af593de3bd3dd76f6173a9d08e9f8a))
+* **resolver:** find types in the order of C# instead of guessing by name ([30b8a8a](https://github.com/arisu-archive/bluearchive-togo/commit/30b8a8a942c9b1f7ec3bccca5d667a6ce5fb426e))
+
 ## [1.9.0](https://github.com/arisu-archive/bluearchive-togo/compare/v1.8.0...v1.9.0) (2026-12-16)
 
 
