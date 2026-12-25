@@ -198,7 +198,7 @@ func (c *memoryPackContext) resolveBaseClass(decl *types.Declaration) (*types.De
 			continue
 		}
 		if len(base.Arguments) > 0 {
-			def, err := c.schema.LookupByNameWithUsings(base.Name, decl.Namespace, decl.Usings, c.namespaceMappings)
+			def, err := c.schema.Resolve(base.Name, decl.Scope(), c.namespaceMappings)
 			if err != nil {
 				return nil, fmt.Errorf("unresolved generic base type %q: %w", describeType(base), err)
 			}
@@ -207,7 +207,7 @@ func (c *memoryPackContext) resolveBaseClass(decl *types.Declaration) (*types.De
 			}
 			return nil, fmt.Errorf("unsupported generic base class %q", describeType(base))
 		}
-		def, err := c.schema.LookupByNameWithUsings(base.Name, decl.Namespace, decl.Usings, c.namespaceMappings)
+		def, err := c.schema.Resolve(base.Name, decl.Scope(), c.namespaceMappings)
 		if err != nil {
 			return nil, fmt.Errorf("unresolved base type %q: %w", describeType(base), err)
 		}
@@ -282,7 +282,7 @@ func (c *memoryPackContext) emitCollectionType(decl *types.Declaration) (*emitte
 	} else {
 		return nil, fmt.Errorf("collection declaration %s has no supported collection base", decl.QualifiedName())
 	}
-	elemType, imports, err := c.mapType(elemExpr, decl.Namespace, decl.Usings, decl.Name)
+	elemType, imports, err := c.mapType(elemExpr, decl.Scope())
 	if err != nil {
 		return nil, fmt.Errorf("map collection element type: %w", err)
 	}
@@ -369,7 +369,7 @@ func (c *memoryPackContext) writeStructDef(
 	}
 	fieldNames := assignMemoryPackFieldNames(decl.Members, usedFieldNames)
 	for i, member := range decl.Members {
-		goType, memberImports, err := c.mapType(member.Type, decl.Namespace, decl.Usings, decl.Name)
+		goType, memberImports, err := c.mapType(member.Type, decl.Scope())
 		if err != nil {
 			return fmt.Errorf("member %q has type %q: %w", member.Name, describeType(member.Type), err)
 		}
@@ -615,16 +615,14 @@ func validateFiniteFloats(v reflect.Value) error {
 
 func (c *memoryPackContext) mapType(
 	expression types.TypeExpr,
-	currentNamespace string,
-	usings []string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	switch expression.Kind {
 	case types.TypeNullable:
 		if expression.Element == nil {
 			return "", nil, fmt.Errorf("map nullable C# type: missing element")
 		}
-		elementType, imports, err := c.mapType(*expression.Element, currentNamespace, usings, currentClass)
+		elementType, imports, err := c.mapType(*expression.Element, scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -636,19 +634,19 @@ func (c *memoryPackContext) mapType(
 		if expression.Element == nil {
 			return "", nil, fmt.Errorf("map array C# type: missing element")
 		}
-		elementType, imports, err := c.mapType(*expression.Element, currentNamespace, usings, currentClass)
+		elementType, imports, err := c.mapType(*expression.Element, scope)
 		if err != nil {
 			return "", nil, err
 		}
 		return "[]" + elementType, imports, nil
 	case types.TypeNamed:
 		if len(expression.Arguments) > 0 {
-			return c.mapGeneric(expression, currentNamespace, usings, currentClass)
+			return c.mapGeneric(expression, scope)
 		}
 		if goType, ok := memoryPackPrimitiveTypes[expression.Name]; ok {
 			return goType, nil, nil
 		}
-		return c.mapCustom(expression.Name, currentNamespace, usings, currentClass)
+		return c.mapCustom(expression.Name, scope)
 	default:
 		return "", nil, fmt.Errorf("map C# type: invalid expression kind %d", expression.Kind)
 	}
@@ -656,9 +654,7 @@ func (c *memoryPackContext) mapType(
 
 func (c *memoryPackContext) mapGeneric(
 	expression types.TypeExpr,
-	currentNamespace string,
-	usings []string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	args := expression.Arguments
 	switch expression.Name {
@@ -668,7 +664,7 @@ func (c *memoryPackContext) mapGeneric(
 		if err := requireTypeArguments(expression.Name, args, 1); err != nil {
 			return "", nil, err
 		}
-		elem, imports, err := c.mapType(args[0], currentNamespace, usings, currentClass)
+		elem, imports, err := c.mapType(args[0], scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -677,7 +673,7 @@ func (c *memoryPackContext) mapGeneric(
 		if err := requireTypeArguments(expression.Name, args, 2); err != nil {
 			return "", nil, err
 		}
-		elem, imports, err := c.mapType(args[1], currentNamespace, usings, currentClass)
+		elem, imports, err := c.mapType(args[1], scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -695,12 +691,12 @@ func (c *memoryPackContext) mapGeneric(
 			// C# Dictionary keys cannot be null; Go map[string]V matches MemoryPack map encoding.
 			keyType = "string"
 		} else {
-			keyType, keyImports, err = c.mapType(args[0], currentNamespace, usings, currentClass)
+			keyType, keyImports, err = c.mapType(args[0], scope)
 			if err != nil {
 				return "", nil, fmt.Errorf("map %s key type: %w", expression.Name, err)
 			}
 		}
-		valType, valImports, err := c.mapType(args[1], currentNamespace, usings, currentClass)
+		valType, valImports, err := c.mapType(args[1], scope)
 		if err != nil {
 			return "", nil, fmt.Errorf("map %s value type: %w", expression.Name, err)
 		}
@@ -709,7 +705,7 @@ func (c *memoryPackContext) mapGeneric(
 		if err := requireTypeArguments(expression.Name, args, 1); err != nil {
 			return "", nil, err
 		}
-		elem, imports, err := c.mapType(args[0], currentNamespace, usings, currentClass)
+		elem, imports, err := c.mapType(args[0], scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -724,36 +720,14 @@ func (c *memoryPackContext) mapGeneric(
 
 func (c *memoryPackContext) mapCustom(
 	name string,
-	currentNamespace string,
-	usings []string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	if isGenericTypeParameter(name) {
 		return "", nil, fmt.Errorf("generic type parameter %q cannot be resolved without concrete type", name)
 	}
-	var (
-		def *types.TypeDefinition
-		ok  bool
-		err error
-	)
-	if def, ok = c.schema.Lookup(name); !ok {
-		if currentClass != "" {
-			if nestedDef, nestedErr := c.schema.LookupByNameWithUsings(
-				currentClass+"_"+name,
-				currentNamespace,
-				usings,
-				c.namespaceMappings,
-			); nestedErr == nil {
-				def = nestedDef
-				ok = true
-			}
-		}
-	}
-	if !ok {
-		def, err = c.schema.LookupByNameWithUsings(name, currentNamespace, usings, c.namespaceMappings)
-		if err != nil {
-			return "", nil, fmt.Errorf("unresolved type %q: %w", name, err)
-		}
+	def, err := c.schema.Resolve(name, scope, c.namespaceMappings)
+	if err != nil {
+		return "", nil, fmt.Errorf("unresolved type %q: %w", name, err)
 	}
 
 	if importPath, mapped := c.namespaceMappings[def.Namespace]; mapped {

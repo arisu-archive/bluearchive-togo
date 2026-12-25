@@ -62,26 +62,25 @@ var pythonPrimitiveTypes = map[string]TypeRef{
 
 // MapType parses and maps a C# type. Generators should call MapTypeExpr with
 // the expression already normalized by the shared schema.
-func (m *Mapper) MapType(csType, currentNamespace, currentClass string) (TypeRef, error) {
+func (m *Mapper) MapType(csType string, scope types.Scope) (TypeRef, error) {
 	expression, err := types.ParseTypeExpr(csType)
 	if err != nil {
 		return TypeRef{}, err
 	}
-	return m.MapTypeExpr(expression, currentNamespace, currentClass)
+	return m.MapTypeExpr(expression, scope)
 }
 
 // MapTypeExpr maps a normalized type expression into a Python type expression.
 func (m *Mapper) MapTypeExpr(
 	expression types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (TypeRef, error) {
 	switch expression.Kind {
 	case types.TypeNullable:
 		if expression.Element == nil {
 			return TypeRef{}, fmt.Errorf("map nullable C# type: missing element")
 		}
-		inner, err := m.MapTypeExpr(*expression.Element, currentNamespace, currentClass)
+		inner, err := m.MapTypeExpr(*expression.Element, scope)
 		if err != nil {
 			return TypeRef{}, err
 		}
@@ -91,14 +90,14 @@ func (m *Mapper) MapTypeExpr(
 		if expression.Element == nil {
 			return TypeRef{}, fmt.Errorf("map array C# type: missing element")
 		}
-		inner, err := m.MapTypeExpr(*expression.Element, currentNamespace, currentClass)
+		inner, err := m.MapTypeExpr(*expression.Element, scope)
 		if err != nil {
 			return TypeRef{}, err
 		}
 		inner.Expr = "list[" + inner.Expr + "]"
 		return inner, nil
 	case types.TypeNamed:
-		return m.mapNamedType(expression, currentNamespace, currentClass)
+		return m.mapNamedType(expression, scope)
 	default:
 		return TypeRef{}, fmt.Errorf("map C# type: invalid expression kind %d", expression.Kind)
 	}
@@ -106,8 +105,7 @@ func (m *Mapper) MapTypeExpr(
 
 func (m *Mapper) mapNamedType(
 	expression types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (TypeRef, error) {
 	name := expression.Name
 	if len(expression.Arguments) == 0 {
@@ -117,7 +115,7 @@ func (m *Mapper) mapNamedType(
 		if m.schema == nil {
 			return TypeRef{}, fmt.Errorf("map C# type %q: schema is nil", name)
 		}
-		definition, err := m.schema.LookupByNameWithMappings(name, currentNamespace, nil)
+		definition, err := m.schema.Resolve(name, scope, nil)
 		if err != nil {
 			return TypeRef{}, fmt.Errorf("map C# type %q: %w", name, err)
 		}
@@ -128,7 +126,7 @@ func (m *Mapper) mapNamedType(
 	}
 	refs := make([]TypeRef, len(expression.Arguments))
 	for i, argument := range expression.Arguments {
-		ref, err := m.MapTypeExpr(argument, currentNamespace, currentClass)
+		ref, err := m.MapTypeExpr(argument, scope)
 		if err != nil {
 			return TypeRef{}, fmt.Errorf("map %s type argument %d: %w", name, i+1, err)
 		}
@@ -152,7 +150,7 @@ func (m *Mapper) mapNamedType(
 	case "Tuple", "ValueTuple":
 		return TypeRef{Expr: "tuple[" + joinExprs(refs) + "]", Imports: mergeImports(refs)}, nil
 	default:
-		return m.mapNamedType(types.TypeExpr{Kind: types.TypeNamed, Name: name}, currentNamespace, currentClass)
+		return m.mapNamedType(types.TypeExpr{Kind: types.TypeNamed, Name: name}, scope)
 	}
 }
 

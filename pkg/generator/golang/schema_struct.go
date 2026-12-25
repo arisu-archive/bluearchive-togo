@@ -26,11 +26,11 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 
 	fmt.Fprintf(&builder, "type %s struct {\n", declaration.Name)
 	for _, base := range declaration.BaseTypes {
-		goType, baseImports, err := e.mapper.mapType(base, declaration.Namespace, declaration.Name)
+		goType, baseImports, err := e.mapper.mapType(base, declaration.Scope())
 		if err != nil {
 			continue
 		}
-		if definition, err := e.mapper.lookup(base, declaration.Namespace); err == nil &&
+		if definition, err := e.mapper.lookup(base, declaration.Scope()); err == nil &&
 			definition.IsInterface && !definition.HasSerializableMembers {
 			continue
 		}
@@ -52,7 +52,7 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 				member.Converter,
 			)
 		}
-		goType, memberImports, err := e.mapper.mapType(member.Type, declaration.Namespace, declaration.Name)
+		goType, memberImports, err := e.mapper.mapType(member.Type, declaration.Scope())
 		if err != nil {
 			if errors.Is(err, errEmptyInterface) {
 				continue
@@ -65,7 +65,7 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 				err,
 			)
 		}
-		if e.mapper.isAbstract(member.Type, declaration.Namespace) {
+		if e.mapper.isAbstract(member.Type, declaration.Scope()) {
 			if member.Converter == types.ConverterNone {
 				continue
 			}
@@ -86,7 +86,7 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 
 		literal := member.Default
 		if literal == nil && !member.AlwaysInclude {
-			literal = e.stringEnumDefault(member, declaration.Namespace)
+			literal = e.stringEnumDefault(member, declaration.Scope())
 		}
 		if literal != nil && !member.AlwaysInclude {
 			if literal.Kind == types.LiteralNull {
@@ -99,7 +99,7 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 				)
 				continue
 			}
-			goLiteral, literalImports, err := mapLiteralToGo(*literal, e.mapper, declaration.Namespace)
+			goLiteral, literalImports, err := mapLiteralToGo(*literal, e.mapper, declaration.Scope())
 			if err != nil {
 				return nil, fmt.Errorf("in declaration %q, member %q default: %w", declaration.QualifiedName(), member.Name, err)
 			}
@@ -145,7 +145,7 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 
 		tag := buildJSONTag(
 			jsonName,
-			e.mapper.shouldApplyOmit(member.Type, declaration.Namespace),
+			e.mapper.shouldApplyOmit(member.Type, declaration.Scope()),
 			goType,
 			member.AlwaysInclude,
 			member.OmitNull || member.OmitDefault,
@@ -174,8 +174,8 @@ func (e *structEmitter) emit(declaration *types.Declaration) (*emittedCode, erro
 	return &emittedCode{code: builder.String(), imports: importList(imports)}, nil
 }
 
-func (e *structEmitter) stringEnumDefault(member types.Member, namespace string) *types.Literal {
-	definition, err := e.mapper.lookup(member.Type, namespace)
+func (e *structEmitter) stringEnumDefault(member types.Member, scope types.Scope) *types.Literal {
+	definition, err := e.mapper.lookup(member.Type, scope)
 	if err != nil || !definition.IsEnum || len(definition.EnumValues) == 0 {
 		return nil
 	}

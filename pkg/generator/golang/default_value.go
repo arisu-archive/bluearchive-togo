@@ -18,7 +18,7 @@ type defaultedField struct {
 func mapLiteralToGo(
 	literal types.Literal,
 	mapper *schemaMapper,
-	currentNamespace string,
+	scope types.Scope,
 ) (string, []string, error) {
 	switch literal.Kind {
 	case types.LiteralNull:
@@ -37,7 +37,7 @@ func mapLiteralToGo(
 		}
 		return strconv.QuoteRune(runes[0]), nil, nil
 	case types.LiteralEnum:
-		return mapEnumLiteral(literal, mapper, currentNamespace)
+		return mapEnumLiteral(literal, mapper, scope)
 	default:
 		return "", nil, fmt.Errorf("unsupported normalized literal kind %d", literal.Kind)
 	}
@@ -46,15 +46,14 @@ func mapLiteralToGo(
 func mapEnumLiteral(
 	literal types.Literal,
 	mapper *schemaMapper,
-	currentNamespace string,
+	scope types.Scope,
 ) (string, []string, error) {
 	if literal.EnumType == "" || literal.EnumMember == "" {
 		return "", nil, fmt.Errorf("normalized enum literal is incomplete")
 	}
 	goType, imports, err := mapper.mapType(
 		types.TypeExpr{Kind: types.TypeNamed, Name: literal.EnumType},
-		currentNamespace,
-		"",
+		scope,
 	)
 	if err != nil {
 		return "", nil, fmt.Errorf("map enum type %q: %w", literal.EnumType, err)
