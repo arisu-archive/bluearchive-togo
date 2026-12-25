@@ -124,7 +124,7 @@ func TestMapperMapsCSharpTypesRecursively(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {
-			got, err := mapper.MapType(tc.input, "MX", "Holder")
+			got, err := mapper.MapType(tc.input, types.Scope{Namespace: "MX", Class: "Holder"})
 			if err != nil {
 				t.Fatalf("MapType(%q) error = %v", tc.input, err)
 			}
@@ -155,7 +155,7 @@ func TestMapperRejectsInvalidGenericArityAndUnknownCustomTypes(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.input, func(t *testing.T) {
-			_, err := mapper.MapType(tc.input, "MX", "Holder")
+			_, err := mapper.MapType(tc.input, types.Scope{Namespace: "MX", Class: "Holder"})
 			if err == nil {
 				t.Fatalf("MapType(%q) unexpectedly succeeded", tc.input)
 			}

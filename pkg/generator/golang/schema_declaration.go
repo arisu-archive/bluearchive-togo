@@ -147,7 +147,7 @@ func (e *schemaEmitter) emitCollection(declaration *types.Declaration) (*emitted
 	if !ok {
 		return nil, fmt.Errorf("declaration %q has no collection base", declaration.QualifiedName())
 	}
-	sliceType, imports, err := e.mapper.mapType(base, declaration.Namespace, declaration.Name)
+	sliceType, imports, err := e.mapper.mapType(base, declaration.Scope())
 	if err != nil {
 		return nil, fmt.Errorf("map collection base: %w", err)
 	}
@@ -164,7 +164,7 @@ func (e *schemaEmitter) emitCollection(declaration *types.Declaration) (*emitted
 	allImports := make(map[string]bool)
 	addImports(allImports, imports)
 	for _, member := range declaration.Members {
-		goType, memberImports, mapErr := e.mapper.mapType(member.Type, declaration.Namespace, declaration.Name)
+		goType, memberImports, mapErr := e.mapper.mapType(member.Type, declaration.Scope())
 		if mapErr != nil {
 			return nil, fmt.Errorf("map member %q: %w", member.Name, mapErr)
 		}
@@ -186,7 +186,7 @@ func (e *schemaEmitter) emitKeyedCollection(declaration *types.Declaration) (*em
 	if !ok {
 		return nil, fmt.Errorf("declaration %q has no keyed collection base", declaration.QualifiedName())
 	}
-	sliceType, imports, err := e.mapper.mapType(base, declaration.Namespace, declaration.Name)
+	sliceType, imports, err := e.mapper.mapType(base, declaration.Scope())
 	if err != nil {
 		return nil, fmt.Errorf("map keyed collection base: %w", err)
 	}
@@ -208,7 +208,7 @@ func (e *schemaEmitter) emitKeyedCollection(declaration *types.Declaration) (*em
 	allImports := make(map[string]bool)
 	addImports(allImports, imports)
 	for _, member := range declaration.Members {
-		goType, memberImports, mapErr := e.mapper.mapType(member.Type, declaration.Namespace, declaration.Name)
+		goType, memberImports, mapErr := e.mapper.mapType(member.Type, declaration.Scope())
 		if mapErr != nil {
 			return nil, fmt.Errorf("map member %q: %w", member.Name, mapErr)
 		}

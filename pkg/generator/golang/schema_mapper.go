@@ -32,15 +32,14 @@ func newSchemaMapper(
 
 func (m *schemaMapper) mapType(
 	expression types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	switch expression.Kind {
 	case types.TypeNullable:
 		if expression.Element == nil {
 			return "", nil, fmt.Errorf("map nullable C# type: missing element")
 		}
-		elementType, imports, err := m.mapType(*expression.Element, currentNamespace, currentClass)
+		elementType, imports, err := m.mapType(*expression.Element, scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -52,14 +51,14 @@ func (m *schemaMapper) mapType(
 		if expression.Element == nil {
 			return "", nil, fmt.Errorf("map array C# type: missing element")
 		}
-		elementType, imports, err := m.mapType(*expression.Element, currentNamespace, currentClass)
+		elementType, imports, err := m.mapType(*expression.Element, scope)
 		if err != nil {
 			return "", nil, err
 		}
 		return "[]" + elementType, imports, nil
 	case types.TypeNamed:
 		if len(expression.Arguments) > 0 {
-			return m.mapGeneric(expression, currentNamespace, currentClass)
+			return m.mapGeneric(expression, scope)
 		}
 		if goType, ok := schemaPrimitiveTypes[expression.Name]; ok {
 			if goType == "time.Duration" {
@@ -67,7 +66,7 @@ func (m *schemaMapper) mapType(
 			}
 			return goType, nil, nil
 		}
-		return m.mapCustom(expression.Name, currentNamespace, currentClass)
+		return m.mapCustom(expression.Name, scope)
 	default:
 		return "", nil, fmt.Errorf("map C# type: invalid expression kind %d", expression.Kind)
 	}
@@ -75,8 +74,7 @@ func (m *schemaMapper) mapType(
 
 func (m *schemaMapper) mapGeneric(
 	expression types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	arguments := expression.Arguments
 	switch expression.Name {
@@ -85,23 +83,23 @@ func (m *schemaMapper) mapGeneric(
 		if err := requireTypeArguments(expression.Name, arguments, 1); err != nil {
 			return "", nil, err
 		}
-		element, imports, err := m.mapType(arguments[0], currentNamespace, currentClass)
+		element, imports, err := m.mapType(arguments[0], scope)
 		return "[]" + element, imports, err
 	case "KeyedCollection":
 		if err := requireTypeArguments(expression.Name, arguments, 2); err != nil {
 			return "", nil, err
 		}
-		element, imports, err := m.mapType(arguments[1], currentNamespace, currentClass)
+		element, imports, err := m.mapType(arguments[1], scope)
 		return "[]" + element, imports, err
 	case "Dictionary", "IDictionary", "IReadOnlyDictionary":
-		return m.mapDictionary(expression.Name, arguments, currentNamespace, currentClass)
+		return m.mapDictionary(expression.Name, arguments, scope)
 	case "KeyValuePair":
-		return m.mapKeyValuePair(arguments, currentNamespace, currentClass)
+		return m.mapKeyValuePair(arguments, scope)
 	case "Nullable":
 		if err := requireTypeArguments(expression.Name, arguments, 1); err != nil {
 			return "", nil, err
 		}
-		element, imports, err := m.mapType(arguments[0], currentNamespace, currentClass)
+		element, imports, err := m.mapType(arguments[0], scope)
 		if err != nil || strings.HasPrefix(element, "*") {
 			return element, imports, err
 		}
@@ -110,19 +108,18 @@ func (m *schemaMapper) mapGeneric(
 		if err := requireTypeArguments(expression.Name, arguments, 1); err != nil {
 			return "", nil, err
 		}
-		return m.mapType(arguments[0], currentNamespace, currentClass)
+		return m.mapType(arguments[0], scope)
 	case "Tuple", "ValueTuple":
-		return m.mapTuple(expression.Name, arguments, currentNamespace, currentClass)
+		return m.mapTuple(expression.Name, arguments, scope)
 	default:
-		return m.mapCustom(expression.Name, currentNamespace, currentClass)
+		return m.mapCustom(expression.Name, scope)
 	}
 }
 
 func (m *schemaMapper) mapDictionary(
 	name string,
 	arguments []types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	if err := requireTypeArguments(name, arguments, 2); err != nil {
 		return "", nil, err
@@ -130,14 +127,14 @@ func (m *schemaMapper) mapDictionary(
 
 	keyType := "string"
 	var keyImports []string
-	if !m.isEnum(arguments[0], currentNamespace, currentClass) {
+	if !m.isEnum(arguments[0], scope) {
 		var err error
-		keyType, keyImports, err = m.mapType(arguments[0], currentNamespace, currentClass)
+		keyType, keyImports, err = m.mapType(arguments[0], scope)
 		if err != nil {
 			return "", nil, fmt.Errorf("map %s key type: %w", name, err)
 		}
 	}
-	valueType, valueImports, err := m.mapType(arguments[1], currentNamespace, currentClass)
+	valueType, valueImports, err := m.mapType(arguments[1], scope)
 	if err != nil {
 		return "", nil, fmt.Errorf("map %s value type: %w", name, err)
 	}
@@ -148,17 +145,16 @@ func (m *schemaMapper) mapDictionary(
 
 func (m *schemaMapper) mapKeyValuePair(
 	arguments []types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	if err := requireTypeArguments("KeyValuePair", arguments, 2); err != nil {
 		return "", nil, err
 	}
-	keyType, keyImports, err := m.mapType(arguments[0], currentNamespace, currentClass)
+	keyType, keyImports, err := m.mapType(arguments[0], scope)
 	if err != nil {
 		return "", nil, err
 	}
-	valueType, valueImports, err := m.mapType(arguments[1], currentNamespace, currentClass)
+	valueType, valueImports, err := m.mapType(arguments[1], scope)
 	if err != nil {
 		return "", nil, err
 	}
@@ -168,8 +164,7 @@ func (m *schemaMapper) mapKeyValuePair(
 func (m *schemaMapper) mapTuple(
 	name string,
 	arguments []types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	if len(arguments) == 0 {
 		return "", nil, fmt.Errorf("%s requires at least 1 type argument", name)
@@ -177,7 +172,7 @@ func (m *schemaMapper) mapTuple(
 	fields := make([]string, len(arguments))
 	var imports []string
 	for i, argument := range arguments {
-		fieldType, fieldImports, err := m.mapType(argument, currentNamespace, currentClass)
+		fieldType, fieldImports, err := m.mapType(argument, scope)
 		if err != nil {
 			return "", nil, fmt.Errorf("map %s type argument %d: %w", name, i+1, err)
 		}
@@ -189,8 +184,7 @@ func (m *schemaMapper) mapTuple(
 
 func (m *schemaMapper) mapCustom(
 	name string,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) (string, []string, error) {
 	if isGenericTypeParameter(name) {
 		return "", nil, fmt.Errorf("generic type parameter %q cannot be resolved without concrete type", name)
@@ -198,17 +192,7 @@ func (m *schemaMapper) mapCustom(
 	if definition, ok := m.schema.Lookup(name); ok {
 		return m.mapCustomDefinition(definition)
 	}
-	if currentClass != "" {
-		nested := currentClass + "_" + name
-		if definition, err := m.schema.LookupByNameWithMappings(
-			nested,
-			currentNamespace,
-			m.namespaceMappings,
-		); err == nil {
-			return m.mapCustomDefinition(definition)
-		}
-	}
-	definition, err := m.schema.LookupByNameWithMappings(name, currentNamespace, m.namespaceMappings)
+	definition, err := m.schema.Resolve(name, scope, m.namespaceMappings)
 	if err != nil {
 		return "", nil, fmt.Errorf("type %q not found: %w", name, err)
 	}
@@ -237,18 +221,17 @@ func (m *schemaMapper) mapDefinition(definition *types.TypeDefinition) (string, 
 
 func (m *schemaMapper) lookup(
 	expression types.TypeExpr,
-	currentNamespace string,
+	scope types.Scope,
 ) (*types.TypeDefinition, error) {
 	if expression.Kind != types.TypeNamed || len(expression.Arguments) > 0 {
 		return nil, fmt.Errorf("type expression does not name a declaration")
 	}
-	return m.schema.LookupByNameWithMappings(expression.Name, currentNamespace, m.namespaceMappings)
+	return m.schema.Resolve(expression.Name, scope, m.namespaceMappings)
 }
 
 func (m *schemaMapper) isEnum(
 	expression types.TypeExpr,
-	currentNamespace string,
-	currentClass string,
+	scope types.Scope,
 ) bool {
 	if expression.Kind != types.TypeNamed || len(expression.Arguments) > 0 {
 		return false
@@ -256,29 +239,16 @@ func (m *schemaMapper) isEnum(
 	if _, ok := schemaPrimitiveTypes[expression.Name]; ok || isGenericTypeParameter(expression.Name) {
 		return false
 	}
-	if currentClass != "" {
-		if definition, err := m.schema.LookupByNameWithMappings(
-			currentClass+"_"+expression.Name,
-			currentNamespace,
-			m.namespaceMappings,
-		); err == nil {
-			return definition.IsEnum
-		}
-	}
-	definition, err := m.schema.LookupByNameWithMappings(
-		expression.Name,
-		currentNamespace,
-		m.namespaceMappings,
-	)
+	definition, err := m.schema.Resolve(expression.Name, scope, m.namespaceMappings)
 	return err == nil && definition.IsEnum
 }
 
-func (m *schemaMapper) isAbstract(expression types.TypeExpr, currentNamespace string) bool {
-	definition, err := m.lookup(expression, currentNamespace)
+func (m *schemaMapper) isAbstract(expression types.TypeExpr, scope types.Scope) bool {
+	definition, err := m.lookup(expression, scope)
 	return err == nil && definition.IsAbstract
 }
 
-func (m *schemaMapper) shouldApplyOmit(expression types.TypeExpr, currentNamespace string) bool {
+func (m *schemaMapper) shouldApplyOmit(expression types.TypeExpr, scope types.Scope) bool {
 	if expression.Kind == types.TypeNullable {
 		return true
 	}
@@ -291,7 +261,7 @@ func (m *schemaMapper) shouldApplyOmit(expression types.TypeExpr, currentNamespa
 	if schemaValueTypes[expression.Name] || expression.Name == "string" || expression.Name == "object" {
 		return true
 	}
-	definition, err := m.schema.LookupByNameWithMappings(expression.Name, currentNamespace, m.namespaceMappings)
+	definition, err := m.schema.Resolve(expression.Name, scope, m.namespaceMappings)
 	if err != nil {
 		return false
 	}

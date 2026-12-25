@@ -331,7 +331,7 @@ func modelBases(declaration *types.Declaration, selected map[string]bool, schema
 		if baseExpression.Kind != types.TypeNamed || len(baseExpression.Arguments) != 0 {
 			continue
 		}
-		base, err := schema.LookupByNameWithMappings(baseExpression.Name, declaration.Namespace, nil)
+		base, err := schema.Resolve(baseExpression.Name, declaration.Scope(), nil)
 		if err != nil || !selected[base.QualifiedName()] {
 			continue
 		}
@@ -360,7 +360,7 @@ func fieldExpression(
 		}
 		annotation.Expr = tbgEncounterDBPolyName
 	} else if member.Converter != types.ConverterStringEnum {
-		annotation, err = mapper.MapTypeExpr(member.Type, declaration.Namespace, declaration.Name)
+		annotation, err = mapper.MapTypeExpr(member.Type, declaration.Scope())
 		if err != nil {
 			return "", "", nil, fmt.Errorf("map field %s.%s type %q: %w", declaration.QualifiedName(), member.Name, member.SourceType, err)
 		}

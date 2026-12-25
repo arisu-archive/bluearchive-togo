@@ -289,6 +289,8 @@ func TestConverterBothTargetsApplyNamespaceMappingsOnlyToGoResolution(t *testing
 	t.Parallel()
 
 	input := writeCSharpFixture(t, `
+using MX.External;
+
 namespace MX.Root
 {
     public class RootInfo
@@ -326,6 +328,51 @@ namespace MX.External
 	}
 	if !strings.Contains(models, "class ExternalInfo(_ArchiveModel):") {
 		t.Fatalf("python/models.py does not contain mapped Go dependency ExternalInfo:\n%s", models)
+	}
+}
+
+// A file's using directive says which type it means, whatever else ends in the same name.
+func TestConverterResolvesTypeThroughUsingDirective(t *testing.T) {
+	t.Parallel()
+
+	input := writeCSharpFixture(t, `
+using MX.Logic.Summary;
+
+public class UIPopup_BattleSummary
+{
+    public int Panel { get; set; }
+}
+namespace MX.Logic.Summary
+{
+    public class BattleSummary
+    {
+        public long Seed { get; set; }
+    }
+}
+namespace MX.Model
+{
+    public class ArenaBattle
+    {
+        public BattleSummary Summary { get; set; }
+    }
+}`)
+	output := filepath.Join(t.TempDir(), "generated")
+	conv := NewConverter(
+		input,
+		output,
+		WithModulePath("example/generated"),
+		WithNamespaceFilter("MX.Model"),
+		WithTargets(TargetGo, TargetPython),
+	)
+
+	if err := conv.Convert(context.Background()); err != nil {
+		t.Fatalf("Convert() error = %v", err)
+	}
+	if source := readFixtureFile(t, filepath.Join(output, "go", "ArenaBattle.go")); !strings.Contains(source, "Summary *BattleSummary") {
+		t.Errorf("go/ArenaBattle.go does not use BattleSummary:\n%s", source)
+	}
+	if source := readFixtureFile(t, filepath.Join(output, "go", "BattleSummary.go")); !strings.Contains(source, "Seed int64") {
+		t.Errorf("go/BattleSummary.go is not the type from MX.Logic.Summary:\n%s", source)
 	}
 }
 

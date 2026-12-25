@@ -73,6 +73,11 @@ type Declaration struct {
 	Polymorphic            *PolymorphicSpec
 }
 
+// Scope returns the place from which the declaration's own source names other types.
+func (d *Declaration) Scope() Scope {
+	return Scope{Namespace: d.Namespace, Class: d.Name, Usings: d.Usings}
+}
+
 // QualifiedName returns the declaration's registry key.
 func (d *Declaration) QualifiedName() string {
 	if d.Namespace == "" {
@@ -289,118 +294,75 @@ func (s *Schema) TypeDefinitions() []TypeDefinition {
 	return definitions
 }
 
-// LookupByNameWithMappings resolves a contextual name using the immutable schema snapshot.
-func (s *Schema) LookupByNameWithMappings(
-	name string,
-	currentNamespace string,
-	namespaceMappings map[string]string,
-) (*TypeDefinition, error) {
-	return s.LookupByNameWithUsings(name, currentNamespace, nil, namespaceMappings)
+// Scope is the place in the C# source where a type name is written.
+type Scope struct {
+	Namespace string
+	Class     string
+	Usings    []string
 }
 
-// LookupByNameWithUsings resolves a contextual name honoring C# using directives
-// before falling back to global namespace and cross-namespace search.
-func (s *Schema) LookupByNameWithUsings(
+// Resolve finds the type that a name means where it is written, in the order of C#: nested in the
+// class, the namespace and those around it, the global namespace, the using directives. Mapped
+// namespaces count as if every file used them. A name that none of these declares is an error.
+func (s *Schema) Resolve(
 	name string,
-	currentNamespace string,
-	usings []string,
+	scope Scope,
 	namespaceMappings map[string]string,
 ) (*TypeDefinition, error) {
 	if definition, ok := s.Lookup(name); ok {
 		return definition, nil
 	}
-
-	normalizedName := name
-	if strings.Contains(name, ".") && !strings.Contains(name, "<") {
-		normalizedName = strings.ReplaceAll(name, ".", "_")
+	flatName := name
+	if !strings.Contains(name, "<") {
+		flatName = strings.ReplaceAll(name, ".", "_")
 	}
-	for _, candidate := range []string{
-		qualifiedTypeName(currentNamespace, name),
-		qualifiedTypeName(currentNamespace, normalizedName),
-	} {
-		if currentNamespace != "" {
-			if definition, ok := s.Lookup(candidate); ok {
-				return definition, nil
-			}
-		}
-	}
-	if len(usings) > 0 {
-		seen := make(map[string]bool)
-		usingMatches := make([]*TypeDefinition, 0, 1)
-		for _, ns := range usings {
-			for _, candidate := range []string{
-				qualifiedTypeName(ns, name),
-				qualifiedTypeName(ns, normalizedName),
-			} {
-				if seen[candidate] {
-					continue
-				}
-				if definition, ok := s.Lookup(candidate); ok {
-					seen[candidate] = true
-					usingMatches = append(usingMatches, definition)
-				}
-			}
-		}
-		if len(usingMatches) == 1 {
-			return usingMatches[0], nil
-		}
-		if len(usingMatches) > 1 && len(namespaceMappings) > 0 {
-			mapped := make([]*TypeDefinition, 0, len(usingMatches))
-			for _, match := range usingMatches {
-				if _, ok := namespaceMappings[match.Namespace]; ok {
-					mapped = append(mapped, match)
-				}
-			}
-			if len(mapped) == 1 {
-				return mapped[0], nil
-			}
-		}
-	}
-	for _, candidate := range []string{
-		qualifiedTypeName("", name),
-		qualifiedTypeName("", normalizedName),
-	} {
-		if definition, ok := s.Lookup(candidate); ok {
+	for class := scope.Class; class != ""; class = enclosing(class, "_") {
+		if definition, ok := s.Lookup(qualifiedTypeName(scope.Namespace, class+"_"+flatName)); ok {
 			return definition, nil
 		}
 	}
-
-	matches := make([]*TypeDefinition, 0, 1)
-	for _, definition := range s.definitions {
-		if definition.Name == name || definition.Name == normalizedName ||
-			len(definition.Name) > len(name)+1 && strings.HasSuffix(definition.Name, "_"+name) {
-			matches = append(matches, cloneTypeDefinition(definition))
+	for namespace := scope.Namespace; namespace != ""; namespace = enclosing(namespace, ".") {
+		if definition, ok := s.Lookup(qualifiedTypeName(namespace, flatName)); ok {
+			return definition, nil
 		}
 	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf(
-			"type %q not found in schema (namespace %q)",
-			name,
-			currentNamespace,
-		)
+	if definition, ok := s.Lookup(qualifiedTypeName("", flatName)); ok {
+		return definition, nil
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].QualifiedName() < matches[j].QualifiedName()
-	})
-	if len(matches) > 1 && len(namespaceMappings) > 0 {
-		mapped := make([]*TypeDefinition, 0, len(matches))
-		for _, match := range matches {
-			if _, ok := namespaceMappings[match.Namespace]; ok {
-				mapped = append(mapped, match)
+	mapped := make([]string, 0, len(namespaceMappings))
+	for namespace := range namespaceMappings {
+		mapped = append(mapped, namespace)
+	}
+	for _, namespaces := range [][]string{scope.Usings, mapped} {
+		matches := make(map[string]*TypeDefinition)
+		for _, namespace := range namespaces {
+			if definition, ok := s.Lookup(qualifiedTypeName(namespace, flatName)); ok {
+				matches[definition.QualifiedName()] = definition
 			}
 		}
-		if len(mapped) == 1 {
-			return mapped[0], nil
+		if len(matches) > 1 {
+			names := make([]string, 0, len(matches))
+			for match := range matches {
+				names = append(names, match)
+			}
+			sort.Strings(names)
+			return nil, fmt.Errorf("ambiguous type reference %q: %s", name, strings.Join(names, ", "))
+		}
+		for _, definition := range matches {
+			return definition, nil
 		}
 	}
-	if len(matches) > 1 {
-		names := make([]string, len(matches))
-		for i, match := range matches {
-			names[i] = match.QualifiedName()
-		}
-		return nil, fmt.Errorf("ambiguous type reference %q: %s", name, strings.Join(names, ", "))
-	}
-	return matches[0], nil
+	return nil, fmt.Errorf(
+		"type %q not found in schema (namespace %q, class %q)",
+		name,
+		scope.Namespace,
+		scope.Class,
+	)
+}
+
+// enclosing cuts the last part off a name, or returns "" when nothing is around it.
+func enclosing(name, separator string) string {
+	return name[:max(strings.LastIndex(name, separator), 0)]
 }
 
 func cloneTypeDefinition(definition *TypeDefinition) *TypeDefinition {

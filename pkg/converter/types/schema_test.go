@@ -202,9 +202,9 @@ func TestSchemaTypeLookupReturnsNormalizedSnapshot(t *testing.T) {
 	class.IsInterface = false
 	class.Name = "MutatedAfterNormalization"
 	class.Properties = nil
-	definition, err := schema.LookupByNameWithMappings("IAccount", "MX", nil)
+	definition, err := schema.Resolve("IAccount", Scope{Namespace: "MX"}, nil)
 	if err != nil {
-		t.Fatalf("LookupByNameWithMappings() error = %v", err)
+		t.Fatalf("Resolve() error = %v", err)
 	}
 	if !definition.IsInterface || !definition.HasSerializableMembers {
 		t.Errorf("type definition = %#v, want immutable interface metadata", definition)
@@ -213,9 +213,9 @@ func TestSchemaTypeLookupReturnsNormalizedSnapshot(t *testing.T) {
 		t.Errorf("QualifiedName() = %q, want %q", got, want)
 	}
 	definition.Name = "CallerMutation"
-	again, err := schema.LookupByNameWithMappings("IAccount", "MX", nil)
+	again, err := schema.Resolve("IAccount", Scope{Namespace: "MX"}, nil)
 	if err != nil {
-		t.Fatalf("second LookupByNameWithMappings() error = %v", err)
+		t.Fatalf("second Resolve() error = %v", err)
 	}
 	if got, want := again.Name, "IAccount"; got != want {
 		t.Errorf("second lookup name = %q, want %q", got, want)
