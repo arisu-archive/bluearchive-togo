@@ -6,19 +6,32 @@ end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 indent_style = space
-indent_size = 4
+indent_size = 2
 
-[{*.go,Makefile,.gitmodules,go.mod,go.sum}]
+[{*.go,go.mod,go.sum}]
 indent_style = tab
-
-[*.md]
-indent_style = tab
-trim_trailing_whitespace = false
 
 [*.{yml,yaml,json}]
 indent_style = space
 indent_size = 2
 
-[*.{js,jsx,ts,tsx,css,less,sass,scss,vue,py}]
+[*.py]
 indent_style = space
 indent_size = 4
+
+[*.md]
+indent_style = unset
+indent_size = unset
+trim_trailing_whitespace = false
+
+[LICENSE]
+indent_style = unset
+indent_size = unset
+trim_trailing_whitespace = false
+insert_final_newline = unset
+
+[{testdata/**,**/testdata/**}]
+indent_style = unset
+indent_size = unset
+trim_trailing_whitespace = false
+insert_final_newline = unset

@@ -1,0 +1,8 @@
+package gopython
+
+type Mode int32
+
+const (
+	Mode_None Mode = 0
+	Mode_Active Mode = 1
+)

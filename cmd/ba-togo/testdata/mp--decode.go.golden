@@ -1,0 +1,64 @@
+package memorypack
+
+import (
+	"fmt"
+	memorypack "github.com/arisu-archive/memorypack-go/v2"
+	"math"
+	"reflect"
+)
+
+// DecodeSampleEffect decodes a MemoryPack-encoded SampleEffectDAO payload, rejecting trailing bytes and non-finite floats.
+func DecodeSampleEffect(data []byte) (SampleEffectDAO, error) {
+	var out SampleEffectDAO
+	r := memorypack.NewReader(data)
+	if err := r.ReadValue(&out); err != nil {
+		return nil, err
+	}
+	if r.Remaining() != 0 {
+		return nil, fmt.Errorf("trailing %d unread bytes after decoding SampleEffectDAO", r.Remaining())
+	}
+	if err := validateFiniteFloats(reflect.ValueOf(out)); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func validateFiniteFloats(v reflect.Value) error {
+	if !v.IsValid() {
+		return nil
+	}
+	switch v.Kind() {
+	case reflect.Float32, reflect.Float64:
+		f := v.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("non-finite float value: %v", f)
+		}
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return validateFiniteFloats(v.Elem())
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if err := validateFiniteFloats(v.Field(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			if err := validateFiniteFloats(v.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if err := validateFiniteFloats(iter.Key()); err != nil {
+				return err
+			}
+			if err := validateFiniteFloats(iter.Value()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

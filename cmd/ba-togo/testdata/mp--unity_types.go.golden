@@ -1,0 +1,45 @@
+package memorypack
+
+// Unity Engine math types (unmanaged sequential MemoryPack layout).
+
+type Vector2 struct {
+	X float32 `json:"X"`
+	Y float32 `json:"Y"`
+}
+
+func (Vector2) MemoryPackUnmanaged() {}
+
+type Vector3 struct {
+	X float32 `json:"X"`
+	Y float32 `json:"Y"`
+	Z float32 `json:"Z"`
+}
+
+func (Vector3) MemoryPackUnmanaged() {}
+
+type Vector4 struct {
+	X float32 `json:"X"`
+	Y float32 `json:"Y"`
+	Z float32 `json:"Z"`
+	W float32 `json:"W"`
+}
+
+func (Vector4) MemoryPackUnmanaged() {}
+
+type Quaternion struct {
+	X float32 `json:"X"`
+	Y float32 `json:"Y"`
+	Z float32 `json:"Z"`
+	W float32 `json:"W"`
+}
+
+func (Quaternion) MemoryPackUnmanaged() {}
+
+type Color struct {
+	R float32 `json:"R"`
+	G float32 `json:"G"`
+	B float32 `json:"B"`
+	A float32 `json:"A"`
+}
+
+func (Color) MemoryPackUnmanaged() {}
