@@ -1113,6 +1113,536 @@ namespace MX.Battle {
 			roots:   []string{"MX.Battle.BaseUnion"},
 			wantErr: "duplicate [MemoryPackUnion] tag 1",
 		},
+		{
+			name: "zero-field unmanaged struct rejected",
+			source: `
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Object)]
+	public struct EmptyUnmanaged {
+		public static readonly EmptyUnmanaged Default;
+		public bool IsValid { get; }
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public EmptyUnmanaged Empty;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "zero-field unmanaged struct",
+		},
+		{
+			name: "unmanaged struct with nullable field shorthand rejected",
+			source: `
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Object)]
+	public struct NullableFieldStruct {
+		public int Id;
+		private int? Optional;
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public NullableFieldStruct Item;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "unsupported nullable field",
+		},
+		{
+			name: "unmanaged struct with Nullable<T> field rejected",
+			source: `
+using System;
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Object)]
+	public struct GenericNullableStruct {
+		public int Id;
+		[MemoryPackIgnore]
+		public Nullable<long> Optional;
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public GenericNullableStruct Item;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "unsupported nullable field",
+		},
+		{
+			name: "opaque type as collection element then bare field rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<Shape> Shapes;
+		public Shape Direct;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque type as bare field then collection element rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Shape Direct;
+		public List<Shape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque type as Nullable<Opaque> rejected",
+			source: `
+using System;
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Nullable<Shape> Maybe;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque type as Opaque? rejected",
+			source: `
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Shape? Maybe;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque type as collection element then base class rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class CircleShape : Shape { public float Radius; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<Shape> Shapes;
+		public CircleShape Circle;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque type as base class then collection element rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class CircleShape : Shape { public float Radius; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public CircleShape Circle;
+		public List<Shape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "MemoryPackable abstract class without union in collection rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Object)]
+	public abstract class PackableShape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<PackableShape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "non-union abstract explicit root rejected",
+			source: `
+namespace MX.Stage {
+	public abstract class Shape { public int X; }
+}`,
+			roots:   []string{"MX.Stage.Shape"},
+			wantErr: "without [MemoryPackUnion] attributes",
+		},
+		{
+			name: "non-union interface explicit root rejected",
+			source: `
+namespace MX.Stage {
+	public interface IShape { int X { get; } }
+}`,
+			roots:   []string{"MX.Stage.IShape"},
+			wantErr: "without [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque marker short-name collision with selected declaration rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Alpha {
+	public abstract class Shape {}
+}
+namespace MX.Beta {
+	[MemoryPackable(GenerateType.Object)]
+	public class Shape { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Shape Concrete;
+		public List<MX.Alpha.Shape> Opaques;
+	}
+}`,
+			roots:   []string{"MX.Beta.RootDAO"},
+			wantErr: `duplicate Go type name "Shape"`,
+		},
+		{
+			name: "opaque marker short-name collision with another opaque marker rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Alpha {
+	public abstract class Shape {}
+}
+namespace MX.Beta {
+	public interface Shape {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<MX.Alpha.Shape> First;
+		public List<MX.Beta.Shape> Second;
+	}
+}`,
+			roots:   []string{"MX.Beta.RootDAO"},
+			wantErr: `duplicate Go type name "Shape"`,
+		},
+		{
+			name: "unionless MemoryPackable abstract Collection subclass rejected",
+			source: `
+using System.Collections.ObjectModel;
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Object)]
+	public abstract class AbstractBag : Collection<int> {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public AbstractBag Items;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "unionless GenerateType.Collection abstract KeyedCollection rejected",
+			source: `
+using System.Collections.ObjectModel;
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Collection)]
+	public abstract class AbstractKeyedBag : KeyedCollection<string, int> {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public AbstractKeyedBag Items;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque marker colliding with split union Base struct rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	[MemoryPackable(GenerateType.Object)]
+	[MemoryPackUnion(0, typeof(SubShape))]
+	public abstract class Shape { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class SubShape : Shape { public int Extra; }
+	public abstract class ShapeBase {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Shape Item;
+		public List<ShapeBase> Markers;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: `duplicate Go type name "ShapeBase"`,
+		},
+		{
+			name: "opaque marker colliding with unity_types.go Color rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Color {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<MX.Stage.Color> Palette;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: `duplicate Go type name "Color"`,
+		},
+		{
+			name: "opaque marker colliding with Decode root function rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class DecodeRecord {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RecordDAO {
+		public List<DecodeRecord> Markers;
+	}
+}`,
+			roots:   []string{"MX.Stage.RecordDAO"},
+			wantErr: `duplicate Go type name "DecodeRecord"`,
+		},
+		{
+			name: "abstract type with MemoryPackCustomFormatter in List fails as unsupported formatter",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	[MemoryPackCustomFormatter(typeof(CustomFmt))]
+	public abstract class FormattedShape {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<FormattedShape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "unsupported MemoryPack custom formatter",
+		},
+		{
+			name: "interface with custom MemoryPackCustomFormatterAttribute subclass in List fails",
+			source: `
+using System.Collections.Generic;
+using MemoryPack;
+namespace MX.Stage {
+	public sealed class ShapeFormatter : MemoryPackFormatter<IShape> {}
+	public sealed class PackedShapeAttribute : MemoryPackCustomFormatterAttribute<ShapeFormatter, IShape> {}
+	[PackedShape]
+	public interface IShape {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<IShape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: `unsupported MemoryPack custom formatter attribute "PackedShape"`,
+		},
+		{
+			name: "abstract Collection subclass with whitespace in List rejected",
+			source: `
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace MX.Stage {
+	public abstract class WhitespaceBag : Collection <int> {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<WhitespaceBag> Bags;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "abstract qualified System.Collections.ObjectModel.Collection subclass in List rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class QualifiedBag : System.Collections.ObjectModel.Collection<int> {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<QualifiedBag> Bags;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "unresolved generic base type",
+		},
+		{
+			name: "indirect abstract Collection subclass in List rejected",
+			source: `
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace MX.Stage {
+	public abstract class MidBag : Collection<int> {}
+	public abstract class LeafBag : MidBag {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<LeafBag> Bags;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "unionless interface as List element then implemented by Child rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public interface IShape { int Kind { get; } }
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : IShape { public int Kind; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<IShape> Shapes;
+		public Child Concrete;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "unionless interface implemented by Child then List element rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public interface IShape { int Kind { get; } }
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : IShape { public int Kind; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Child Concrete;
+		public List<IShape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "transitive unionless interface implemented by Child and used in List rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public interface IBaseShape {}
+	public interface ISubShape : IBaseShape {}
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : ISubShape { public int X; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public Child Concrete;
+		public List<IBaseShape> Shapes;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "opaque marker case-insensitive filename collision with declaration rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Shape {}
+	[MemoryPackable(GenerateType.Object)]
+	public class SHAPE { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public SHAPE Concrete;
+		public List<Shape> Markers;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "case-insensitive Go filename collision",
+		},
+		{
+			name: "opaque marker case-insensitive filename collision with decode.go rejected",
+			source: `
+using System.Collections.Generic;
+namespace MX.Stage {
+	public abstract class Decode {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RootDAO {
+		public List<Decode> Markers;
+	}
+}`,
+			roots:   []string{"MX.Stage.RootDAO"},
+			wantErr: "case-insensitive Go filename collision",
+		},
+		{
+			name: "nested interface base short spelling mixed with List<Outer.IBase> rejected",
+			source: `
+using System.Collections.Generic;
+namespace Check {
+	public interface IBase {}
+	public class Outer {
+		public interface IBase {}
+		public interface ISub : IBase {}
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : Outer.ISub { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RecordDAO {
+		public Child Selected;
+		public List<Outer.IBase> Items;
+	}
+}`,
+			roots:   []string{"Check.RecordDAO"},
+			wantErr: "Check.Outer_IBase has no [MemoryPackUnion] attributes (used as base of Check.Child)",
+		},
+		{
+			name: "nested interface base qualified spelling mixed with List<Outer.IBase> rejected",
+			source: `
+using System.Collections.Generic;
+namespace Check {
+	public interface IBase {}
+	public class Outer {
+		public interface IBase {}
+		public interface ISub : Outer.IBase {}
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : Outer.ISub { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RecordDAO {
+		public Child Selected;
+		public List<Outer.IBase> Items;
+	}
+}`,
+			roots:   []string{"Check.RecordDAO"},
+			wantErr: "Check.Outer_IBase has no [MemoryPackUnion] attributes (used as base of Check.Child)",
+		},
+		{
+			name: "nested abstract subclass of enclosing Collection bag in List rejected",
+			source: `
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace Check {
+	public abstract class Bag {}
+	public class Outer {
+		public abstract class Bag : Collection<int> {}
+		public abstract class Shape : Bag {}
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class RecordDAO {
+		public List<Outer.Shape> Items;
+	}
+}`,
+			roots:   []string{"Check.RecordDAO"},
+			wantErr: "has no [MemoryPackUnion] attributes",
+		},
+		{
+			name: "abstract subclass of generic Bag<int> extending Collection<T> in List rejected",
+			source: `
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+namespace Check {
+	public abstract class Bag<T> : Collection<T> {}
+	public abstract class Shape : Bag<int> {}
+	[MemoryPackable(GenerateType.Object)]
+	public class RecordDAO {
+		public List<Shape> Items;
+	}
+}`,
+			roots:   []string{"Check.RecordDAO"},
+			wantErr: "unsupported generic base class",
+		},
 	}
 
 	for _, tt := range tests {
@@ -1121,6 +1651,67 @@ namespace MX.Battle {
 			_, err := runMemoryPackPipeline(t, tt.source, tt.roots, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want substring %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestMemoryPackNestedScopeBaseAndNonGenericCollectionBaseAccepted(t *testing.T) {
+	t.Parallel()
+
+	for _, baseSpelling := range []string{"IBase", "Outer.IBase"} {
+		t.Run("nested_base_"+baseSpelling+"_leaves_top_level_IBase_opaque", func(t *testing.T) {
+			t.Parallel()
+			source := fmt.Sprintf(`
+using System.Collections.Generic;
+using MemoryPack;
+namespace Check {
+	public interface IBase {}
+	public class Outer {
+		public interface IBase {}
+		public interface ISub : %s {}
+	}
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : Outer.ISub { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class RecordDAO {
+		public Child Selected;
+		public List<IBase> Items;
+	}
+}`, baseSpelling)
+			artifacts, err := runMemoryPackPipeline(t, source, []string{"Check.RecordDAO"}, nil)
+			if err != nil {
+				t.Fatalf("runMemoryPackPipeline() unexpected error = %v", err)
+			}
+			files := artifactsByPath(artifacts)
+			if src, ok := files["IBase.go"]; !ok || !strings.Contains(src, "type IBase interface {\n\tisIBase()\n}") {
+				t.Fatalf("expected top-level IBase marker interface, got ok=%v:\n%s", ok, src)
+			}
+		})
+	}
+
+	for _, baseSpelling := range []string{"Check.Collection", "Collection"} {
+		t.Run("non_generic_base_"+baseSpelling+"_embedded", func(t *testing.T) {
+			t.Parallel()
+			source := fmt.Sprintf(`
+using MemoryPack;
+namespace Check {
+	public abstract class Collection { public int Id; }
+	[MemoryPackable(GenerateType.Object)]
+	public class Child : %s { public int Extra; }
+}`, baseSpelling)
+			artifacts, err := runMemoryPackPipeline(t, source, []string{"Check.Child"}, nil)
+			if err != nil {
+				t.Fatalf("runMemoryPackPipeline() unexpected error = %v", err)
+			}
+			files := artifactsByPath(artifacts)
+			colSrc, ok := files["Collection.go"]
+			if !ok || !strings.Contains(colSrc, "type Collection struct") || !strings.Contains(colSrc, "Id int32") {
+				t.Fatalf("expected embeddable Collection.go struct, got ok=%v:\n%s", ok, colSrc)
+			}
+			childSrc, ok := files["Child.go"]
+			if !ok || !strings.Contains(childSrc, "\tCollection\n") || !strings.Contains(childSrc, "Extra int32") {
+				t.Fatalf("expected Child.go embedding Collection, got ok=%v:\n%s", ok, childSrc)
 			}
 		})
 	}
@@ -1397,6 +1988,9 @@ const (
 	if err := os.WriteFile(filepath.Join(inputDir, "Fixture.cs"), []byte(memoryPackFullFixtureCS), 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(inputDir, "StageFixture.cs"), []byte(memoryPackStageFixtureCS), 0o600); err != nil {
+		t.Fatalf("write stage fixture: %v", err)
+	}
 	logger := logrus.New()
 	logger.SetLevel(logrus.ErrorLevel)
 	conv := converter.NewConverter(
@@ -1409,6 +2003,7 @@ const (
 			"MX.GameData.DAO.Battle.LogicEffectDAO",
 			"MX.GameData.DAO.Battle.SkillLogicDAO",
 			"MX.AppData.DAO.Battle.SkillVisualDAO",
+			"MX.Logic.Battles.StageSaveFixture",
 		),
 		converter.WithNamespaceMappings(map[string]string{
 			"FlatData": "example.com/runtimetest/flatdata",
@@ -1416,6 +2011,45 @@ const (
 	)
 	if err := conv.Convert(context.Background()); err != nil {
 		t.Fatalf("Convert() error = %v", err)
+	}
+
+	// Verify unmanaged private-field enum is emitted while computed-getter-only enum is omitted.
+	if _, err := os.Stat(filepath.Join(daoDir, "PrivateTag.go")); err != nil {
+		t.Fatalf("expected PrivateTag.go for private unmanaged struct field: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(daoDir, "ParentScopeTag.go")); err != nil {
+		t.Fatalf("expected ParentScopeTag.go from enclosing namespace: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(daoDir, "ComputedOnlyKind.go")); !os.IsNotExist(err) {
+		t.Fatalf("ComputedOnlyKind.go must not be generated for computed-only getter on unmanaged struct")
+	}
+	// Verify pure implemented unionless interface (never used in collections) is not emitted.
+	if _, err := os.Stat(filepath.Join(daoDir, "IPureImplementedContract.go")); !os.IsNotExist(err) {
+		t.Fatalf("IPureImplementedContract.go must not be generated when only implemented by a concrete class")
+	}
+	// Verify opaque collection elements emit marker interfaces without visiting unresolved bases/members.
+	for _, marker := range []struct {
+		file string
+		want string
+	}{
+		{"OpaqueShape.go", "type OpaqueShape interface {\n\tisOpaqueShape()\n}"},
+		{"OpaqueContract.go", "type OpaqueContract interface {\n\tisOpaqueContract()\n}"},
+	} {
+		data, err := os.ReadFile(filepath.Join(daoDir, marker.file))
+		if err != nil {
+			t.Fatalf("expected opaque marker %s: %v", marker.file, err)
+		}
+		if !strings.Contains(string(data), marker.want) {
+			t.Fatalf("%s missing %q:\n%s", marker.file, marker.want, string(data))
+		}
+	}
+	// Verify pure abstract base class preserves struct embedding.
+	baseData, err := os.ReadFile(filepath.Join(daoDir, "PlainAbstractEntity.go"))
+	if err != nil {
+		t.Fatalf("expected PlainAbstractEntity.go: %v", err)
+	}
+	if !strings.Contains(string(baseData), "type PlainAbstractEntity struct") {
+		t.Fatalf("PlainAbstractEntity.go must remain an embeddable struct:\n%s", string(baseData))
 	}
 
 	goMod := fmt.Sprintf(`module example.com/runtimetest
@@ -1813,6 +2447,283 @@ func TestFixedWireDecodeSkillVisualBackingFieldKeyedCollectionNullVsEmpty(t *tes
 	}
 	if _, err := DecodeSkillVisual(buildVisual(42, 7, float32(math.NaN()))); err == nil || !strings.Contains(err.Error(), "non-finite float") {
 		t.Fatalf("DecodeSkillVisual(NaN in slice) err = %v, want non-finite float", err)
+	}
+}
+
+func (w *wireBuilder) i16(v int16) { w.b = binary.LittleEndian.AppendUint16(w.b, uint16(v)) }
+func (w *wireBuilder) i64(v int64) { w.b = binary.LittleEndian.AppendUint64(w.b, uint64(v)) }
+func (w *wireBuilder) zeros(n int) { w.b = append(w.b, make([]byte, n)...) }
+
+func appendAlignedKeyWire(wb *wireBuilder, tag PrivateTag, id int64, rank int16) {
+	// C# sequential unmanaged layout for Key (byte + 7B pad + int64 + int16 + 6B tail pad = 24B, align 8).
+	wb.u8(byte(tag))
+	wb.zeros(7)
+	wb.i64(id)
+	wb.i16(rank)
+	wb.zeros(6)
+}
+
+func buildStageSaveFixtureWire(shapesLen, contractsLen, bagLen int32) []byte {
+	var wb wireBuilder
+	wb.u8(12) // StageSaveFixture: 12 fields
+
+	// 1. PrimaryKey (24B unmanaged, NO object header)
+	appendAlignedKeyWire(&wb, PrivateTag_Primary, 0x0102030405060708, 0x1234)
+
+	// 2. OptionalKey (Key?: present=1 + 7B align pad + 24B payload = 32B)
+	wb.u8(1)
+	wb.zeros(7)
+	appendAlignedKeyWire(&wb, PrivateTag_Primary, 0x1122334455667788, 0x2345)
+
+	// 3. NullKey (Key?: present=0 + 7B align pad + 24B zero payload = 32B)
+	wb.zeros(32)
+
+	// 4. IgnoredUnmanaged (12B raw unmanaged, NO object header despite [MemoryPackIgnore] on Hidden)
+	wb.i32(101)
+	wb.i32(202)
+	wb.i32(303)
+
+	// 5. OrderedUnmanaged (8B raw unmanaged in physical declaration order despite [MemoryPackOrder(1)]/[MemoryPackOrder(0)])
+	wb.i32(404)
+	wb.i32(505)
+
+	// 6. EnclosingKey (24B unmanaged using enclosing MX.Logic.ParentScopeTag despite unrelated MX.Other.ParentScopeTag)
+	wb.u8(byte(ParentScopeTag_Active))
+	wb.zeros(7)
+	wb.i64(0x0a0b0c0d0e0f1011)
+	wb.i16(0x3456)
+	wb.zeros(6)
+
+	// 7. NullShapes (List<OpaqueShape> = null)
+	wb.nullHeader()
+
+	// 8. EmptyShapes (OpaqueShape[] with caller-specified length)
+	wb.i32(shapesLen)
+	if shapesLen > 0 {
+		wb.u8(0)
+	}
+
+	// 9. EmptyContracts (Dictionary<int, OpaqueContract>)
+	wb.i32(contractsLen)
+	if contractsLen > 0 {
+		wb.i32(1)
+		wb.u8(0)
+	}
+
+	// 10. EmptyBag (OpaqueShapeBag : Collection<OpaqueShape>)
+	wb.i32(bagLen)
+	if bagLen > 0 {
+		wb.u8(0)
+	}
+
+	// 11. Spawn (ConcreteSpawnPoint embedding non-[MemoryPackable] PlainAbstractEntity and implementing IPureImplementedContract: 2 fields)
+	wb.u8(2)
+	wb.i32(9001)
+	wb.f32(2.5)
+
+	// 12. Sentinel
+	wb.i32(0x13572468)
+	return wb.b
+}
+
+func TestFixedWireStageUnmanagedAlignmentOpaqueCollectionsAndAbstractBase(t *testing.T) {
+	wire := buildStageSaveFixtureWire(0, 0, 0)
+	decoded, err := DecodeStageSaveFixture(wire)
+	if err != nil {
+		t.Fatalf("DecodeStageSaveFixture() error = %v", err)
+	}
+
+	wantPrimary := Key{Tag: PrivateTag_Primary, Id: 0x0102030405060708, Rank: 0x1234}
+	if decoded.PrimaryKey != wantPrimary {
+		t.Fatalf("PrimaryKey = %+v, want %+v", decoded.PrimaryKey, wantPrimary)
+	}
+	wantOpt := Key{Tag: PrivateTag_Primary, Id: 0x1122334455667788, Rank: 0x2345}
+	if decoded.OptionalKey == nil || *decoded.OptionalKey != wantOpt {
+		t.Fatalf("OptionalKey = %+v, want %+v", decoded.OptionalKey, wantOpt)
+	}
+	if decoded.NullKey != nil {
+		t.Fatalf("NullKey = %+v, want nil", decoded.NullKey)
+	}
+	wantIgnored := IgnoredUnmanagedStruct{First: 101, Hidden: 202, Last: 303}
+	if decoded.IgnoredUnmanaged != wantIgnored {
+		t.Fatalf("IgnoredUnmanaged = %+v, want %+v", decoded.IgnoredUnmanaged, wantIgnored)
+	}
+	wantOrdered := OrderedUnmanagedStruct{First: 404, Second: 505}
+	if decoded.OrderedUnmanaged != wantOrdered {
+		t.Fatalf("OrderedUnmanaged = %+v, want %+v", decoded.OrderedUnmanaged, wantOrdered)
+	}
+	wantEnclosing := EnclosingScopeKey{Tag: ParentScopeTag_Active, Id: 0x0a0b0c0d0e0f1011, Rank: 0x3456}
+	if decoded.EnclosingKey != wantEnclosing {
+		t.Fatalf("EnclosingKey = %+v, want %+v", decoded.EnclosingKey, wantEnclosing)
+	}
+	if decoded.NullShapes != nil {
+		t.Fatalf("NullShapes = %#v, want nil", decoded.NullShapes)
+	}
+	if decoded.EmptyShapes == nil || len(decoded.EmptyShapes) != 0 {
+		t.Fatalf("EmptyShapes = %#v, want non-nil empty slice", decoded.EmptyShapes)
+	}
+	if decoded.EmptyContracts == nil || len(decoded.EmptyContracts) != 0 {
+		t.Fatalf("EmptyContracts = %#v, want non-nil empty map", decoded.EmptyContracts)
+	}
+	if decoded.EmptyBag == nil || len(decoded.EmptyBag) != 0 {
+		t.Fatalf("EmptyBag = %#v, want non-nil empty bag", decoded.EmptyBag)
+	}
+	if decoded.Spawn == nil || decoded.Spawn.EntityId != 9001 || decoded.Spawn.Weight != 2.5 {
+		t.Fatalf("Spawn = %+v, want EntityId=9001 Weight=2.5", decoded.Spawn)
+	}
+	if decoded.Sentinel != 0x13572468 {
+		t.Fatalf("Sentinel = 0x%x, want 0x13572468", decoded.Sentinel)
+	}
+
+	// Bidirectional re-encode must reproduce exact fixed wire bytes (including internal and tail padding).
+	reencoded, err := memorypack.Serialize(decoded)
+	if err != nil {
+		t.Fatalf("Serialize(StageSaveFixture) error = %v", err)
+	}
+	if !reflect.DeepEqual(reencoded, wire) {
+		t.Fatalf("re-encoded wire mismatch:\ngot  (%dB): %x\nwant (%dB): %x", len(reencoded), reencoded, len(wire), wire)
+	}
+
+	// Non-empty opaque collections must fail at runtime in memorypack-go/v2.
+	for _, tc := range []struct {
+		name                    string
+		shapes, contracts, bag  int32
+	}{
+		{"non-empty opaque array", 1, 0, 0},
+		{"non-empty opaque map", 0, 1, 0},
+		{"non-empty opaque collection subclass", 0, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeStageSaveFixture(buildStageSaveFixtureWire(tc.shapes, tc.contracts, tc.bag))
+			if err == nil || !strings.Contains(err.Error(), "unregistered union interface") {
+				t.Fatalf("DecodeStageSaveFixture(%s) error = %v, want unregistered union interface", tc.name, err)
+			}
+		})
+	}
+}
+`
+
+const memoryPackStageFixtureCS = `
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using MemoryPack;
+
+namespace MX.Other
+{
+	public enum ParentScopeTag : byte
+	{
+		Wrong = 9
+	}
+}
+
+namespace MX.Logic
+{
+	public enum ParentScopeTag : byte
+	{
+		None = 0,
+		Active = 3
+	}
+}
+
+namespace MX.Logic.Battles
+{
+	public enum PrivateTag : byte
+	{
+		None = 0,
+		Primary = 7
+	}
+
+	public enum ComputedOnlyKind
+	{
+		Unused = 0,
+		Derived = 1
+	}
+
+	[MemoryPackable(GenerateType.Object)]
+	public struct Key : IMemoryPackable<Key>
+	{
+		private PrivateTag tag;
+		private long id;
+		private short rank;
+
+		public ComputedOnlyKind Kind { get; }
+	}
+
+	[MemoryPackable(GenerateType.Object)]
+	public struct EnclosingScopeKey : IMemoryPackable<EnclosingScopeKey>
+	{
+		private ParentScopeTag tag;
+		private long id;
+		private short rank;
+
+		public ComputedOnlyKind Kind { get; }
+	}
+
+	[MemoryPackable(GenerateType.Object)]
+	public struct IgnoredUnmanagedStruct : IMemoryPackable<IgnoredUnmanagedStruct>
+	{
+		public int First;
+		[MemoryPackIgnore]
+		public int Hidden;
+		public int Last;
+	}
+
+	[MemoryPackable(GenerateType.Object)]
+	public struct OrderedUnmanagedStruct : IMemoryPackable<OrderedUnmanagedStruct>
+	{
+		[MemoryPackOrder(1)]
+		public int First;
+		[MemoryPackOrder(0)]
+		public int Second;
+	}
+
+	public abstract class OpaqueShape : UnresolvedExternalBase
+	{
+		public UnresolvedExternalMember BadMember;
+	}
+
+	public interface OpaqueContract : UnresolvedExternalBase
+	{
+		UnresolvedExternalMember BadProp { get; }
+	}
+
+	public interface IPureImplementedContract
+	{
+		int EntityId { get; }
+	}
+
+	[MemoryPackable(GenerateType.Collection)]
+	public class OpaqueShapeBag : Collection<OpaqueShape>
+	{
+	}
+
+	public abstract class PlainAbstractEntity
+	{
+		public int EntityId;
+	}
+
+	[MemoryPackable(GenerateType.Object)]
+	public class ConcreteSpawnPoint : PlainAbstractEntity, IPureImplementedContract
+	{
+		public float Weight;
+	}
+
+	[MemoryPackable(GenerateType.Object)]
+	public class StageSaveFixture : IMemoryPackable<StageSaveFixture>
+	{
+		public Key PrimaryKey;
+		public Key? OptionalKey;
+		public Key? NullKey;
+		public IgnoredUnmanagedStruct IgnoredUnmanaged;
+		public OrderedUnmanagedStruct OrderedUnmanaged;
+		public EnclosingScopeKey EnclosingKey;
+		public List<OpaqueShape> NullShapes;
+		public OpaqueShape[] EmptyShapes;
+		public Dictionary<int, OpaqueContract> EmptyContracts;
+		public OpaqueShapeBag EmptyBag;
+		public ConcreteSpawnPoint Spawn;
+		public int Sentinel;
 	}
 }
 `

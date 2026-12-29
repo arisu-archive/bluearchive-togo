@@ -92,6 +92,20 @@ func (g *MemoryPackGenerator) Generate(schema *types.Schema) ([]generator.Artifa
 			Content: []byte(content),
 		})
 	}
+	if len(ctx.opaqueMarkers) > 0 {
+		opaqueKeys := make([]string, 0, len(ctx.opaqueMarkers))
+		for key := range ctx.opaqueMarkers {
+			opaqueKeys = append(opaqueKeys, key)
+		}
+		sort.Strings(opaqueKeys)
+		for _, key := range opaqueKeys {
+			def := ctx.opaqueMarkers[key]
+			artifacts = append(artifacts, generator.Artifact{
+				Path:    def.Name + ".go",
+				Content: []byte(ctx.emitOpaqueMarkerFile(def)),
+			})
+		}
+	}
 	return artifacts, nil
 }
 
@@ -99,6 +113,11 @@ type memoryPackContext struct {
 	schema            *types.Schema
 	config            Config
 	declByKey         map[string]*types.Declaration
+	seenShortNames    map[string]string
+	packageIdents     map[string]string
+	emittedFilesLower map[string]string
+	baseTypeRefs      map[string]string
+	opaqueMarkers     map[string]*types.TypeDefinition
 	unions            []*types.Declaration
 	unionMembership   map[string][]*types.Declaration // concrete member QualifiedName -> sorted union decls
 	baseClassByDecl   map[string]*types.Declaration   // decl QualifiedName -> direct base class decl (if any)
@@ -116,6 +135,11 @@ func newMemoryPackContext(
 		schema:            schema,
 		config:            config,
 		declByKey:         make(map[string]*types.Declaration, len(declarations)),
+		seenShortNames:    make(map[string]string, len(declarations)),
+		packageIdents:     make(map[string]string, len(declarations)*2+16),
+		emittedFilesLower: make(map[string]string, len(declarations)+8),
+		baseTypeRefs:      make(map[string]string),
+		opaqueMarkers:     make(map[string]*types.TypeDefinition),
 		unionMembership:   make(map[string][]*types.Declaration),
 		baseClassByDecl:   make(map[string]*types.Declaration),
 		embeddedBases:     make(map[string]bool),
@@ -129,13 +153,17 @@ func newMemoryPackContext(
 		ctx.importAliases[memoryPackImportPath] = "memorypack"
 	}
 
-	seenShortNames := make(map[string]string, len(declarations))
+	ctx.emittedFilesLower["unity_types.go"] = "unity_types.go"
+	for _, unityType := range []string{"Vector2", "Vector3", "Vector4", "Quaternion", "Color"} {
+		ctx.packageIdents[unityType] = "unity_types.go"
+	}
+
 	for _, decl := range declarations {
 		key := decl.QualifiedName()
-		if prev, dup := seenShortNames[decl.Name]; dup {
+		if prev, dup := ctx.seenShortNames[decl.Name]; dup {
 			return nil, fmt.Errorf("duplicate Go type name %q across %s and %s", decl.Name, prev, key)
 		}
-		seenShortNames[decl.Name] = key
+		ctx.seenShortNames[decl.Name] = key
 		ctx.declByKey[key] = decl
 		if len(decl.MemoryPackUnions) > 0 {
 			ctx.unions = append(ctx.unions, decl)
@@ -172,7 +200,7 @@ func newMemoryPackContext(
 
 	// Resolve direct base class for each class declaration.
 	for _, decl := range declarations {
-		if decl.IsEnum || decl.IsStruct || decl.IsInterface || isKeyedCollection(decl) || isCollection(decl) {
+		if decl.IsEnum || decl.IsStruct || decl.IsInterface || isMemoryPackCollectionDecl(decl) {
 			continue
 		}
 		baseDecl, err := ctx.resolveBaseClass(decl)
@@ -185,7 +213,99 @@ func newMemoryPackContext(
 		}
 	}
 
+	// Record all emitted package-level Go identifiers, case-insensitive filenames,
+	// and non-framework base references so opaque markers can never collide with
+	// declarations, split bases, Unity builtins, Decode* roots, or selected bases.
+	if len(ctx.unions) > 0 {
+		ctx.emittedFilesLower["unions.go"] = "unions.go"
+	}
+	if len(schema.Roots) > 0 {
+		ctx.emittedFilesLower["decode.go"] = "decode.go"
+		ctx.packageIdents["validateFiniteFloats"] = "decode.go"
+		for _, rootKey := range schema.Roots {
+			if decl, ok := ctx.declByKey[rootKey]; ok {
+				fnName := memoryPackDecodeFuncName(decl.Name)
+				ctx.packageIdents[fnName] = "decode.go (" + fnName + ")"
+			}
+		}
+	}
+	for _, decl := range declarations {
+		key := decl.QualifiedName()
+		ctx.packageIdents[decl.Name] = key
+		ctx.emittedFilesLower[strings.ToLower(decl.Name+".go")] = key
+		if ctx.needsSplitBase(decl) {
+			ctx.packageIdents[decl.Name+"Base"] = key + " (split base)"
+		}
+		if decl.IsEnum {
+			for _, ev := range decl.EnumValues {
+				ctx.packageIdents[decl.Name+"_"+ev.Name] = key + "." + ev.Name
+			}
+			continue
+		}
+		for _, base := range decl.BaseTypes {
+			if base.Kind != types.TypeNamed || isMemoryPackFrameworkBase(base.Name) {
+				continue
+			}
+			if len(base.Arguments) > 0 && isCollectionBaseExpr(base) {
+				continue
+			}
+			if def, err := ctx.schema.Resolve(base.Name, decl.Scope(), ctx.namespaceMappings); err == nil {
+				if _, exists := ctx.baseTypeRefs[def.QualifiedName()]; !exists {
+					ctx.baseTypeRefs[def.QualifiedName()] = key
+				}
+			}
+		}
+	}
+
 	return ctx, nil
+}
+
+func memoryPackDecodeFuncName(declName string) string {
+	shortName := strings.TrimSuffix(declName, "DAO")
+	if shortName == "" {
+		shortName = declName
+	}
+	return "Decode" + shortName
+}
+
+func isCollectionBaseExpr(base types.TypeExpr) bool {
+	if base.Kind != types.TypeNamed {
+		return false
+	}
+	short := base.Name
+	if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+		short = short[idx+1:]
+	}
+	switch short {
+	case "KeyedCollection":
+		return len(base.Arguments) == 2
+	case "Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection":
+		return len(base.Arguments) == 1
+	default:
+		return false
+	}
+}
+
+func isMemoryPackCollectionDecl(decl *types.Declaration) bool {
+	if decl.MemoryPackGenerateType == "Collection" {
+		return true
+	}
+	for _, base := range decl.BaseTypes {
+		if base.Kind != types.TypeNamed {
+			continue
+		}
+		switch base.Name {
+		case "KeyedCollection":
+			if len(base.Arguments) == 2 {
+				return true
+			}
+		case "Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection":
+			if len(base.Arguments) == 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *memoryPackContext) resolveBaseClass(decl *types.Declaration) (*types.Declaration, error) {
@@ -257,10 +377,13 @@ func (c *memoryPackContext) emitDeclaration(decl *types.Declaration) (string, er
 	switch {
 	case decl.IsEnum:
 		code, err = emitMemoryPackEnum(decl)
-	case decl.MemoryPackGenerateType == "Collection" || isKeyedCollection(decl) || isCollection(decl):
-		code, err = c.emitCollectionType(decl)
 	case c.isUnion(decl):
 		code, err = c.emitUnionDecl(decl)
+	case isMemoryPackCollectionDecl(decl):
+		if decl.IsAbstract || decl.IsInterface {
+			return "", fmt.Errorf("abstract or interface type %s has no [MemoryPackUnion] attributes", decl.QualifiedName())
+		}
+		code, err = c.emitCollectionType(decl)
 	default:
 		code, err = c.emitStructOrClass(decl)
 	}
@@ -282,7 +405,7 @@ func (c *memoryPackContext) emitCollectionType(decl *types.Declaration) (*emitte
 	} else {
 		return nil, fmt.Errorf("collection declaration %s has no supported collection base", decl.QualifiedName())
 	}
-	elemType, imports, err := c.mapType(elemExpr, decl.Scope())
+	elemType, imports, err := c.mapElement(elemExpr, decl.Scope())
 	if err != nil {
 		return nil, fmt.Errorf("map collection element type: %w", err)
 	}
@@ -290,6 +413,16 @@ func (c *memoryPackContext) emitCollectionType(decl *types.Declaration) (*emitte
 		code:    fmt.Sprintf("type %s []%s\n", decl.Name, elemType),
 		imports: imports,
 	}, nil
+}
+
+func (c *memoryPackContext) emitOpaqueMarkerFile(def *types.TypeDefinition) string {
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "type %s interface {\n", def.Name)
+	fmt.Fprintf(&builder, "\tis%s()\n", def.Name)
+	builder.WriteString("}\n")
+	return assembleGoFile(c.config.PackageName, c.importAliases, &emittedCode{
+		code: builder.String(),
+	})
 }
 
 func (c *memoryPackContext) emitUnionDecl(decl *types.Declaration) (*emittedCode, error) {
@@ -509,11 +642,10 @@ func (c *memoryPackContext) emitDecodeFile(roots []string) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("root type %q not found in generated declarations", rootKey)
 		}
-		shortName := strings.TrimSuffix(decl.Name, "DAO")
-		if shortName == "" {
-			shortName = decl.Name
+		if (decl.IsAbstract || decl.IsInterface) && !c.isUnion(decl) {
+			return "", fmt.Errorf("root type %s is an abstract or interface type without [MemoryPackUnion] attributes", decl.QualifiedName())
 		}
-		fnName := "Decode" + shortName
+		fnName := memoryPackDecodeFuncName(decl.Name)
 		var goType, zeroRet string
 		switch {
 		case c.isUnion(decl):
@@ -525,7 +657,7 @@ func (c *memoryPackContext) emitDecodeFile(roots []string) (string, error) {
 			if decl.IsEnum {
 				zeroRet = "0"
 			}
-		case decl.MemoryPackGenerateType == "Collection" || isKeyedCollection(decl) || isCollection(decl):
+		case isMemoryPackCollectionDecl(decl):
 			goType = decl.Name
 			zeroRet = "nil"
 		default:
@@ -613,6 +745,49 @@ func validateFiniteFloats(v reflect.Value) error {
 	}), nil
 }
 
+func (c *memoryPackContext) mapElement(
+	expression types.TypeExpr,
+	scope types.Scope,
+) (string, []string, error) {
+	if expression.Kind == types.TypeNamed && len(expression.Arguments) == 0 {
+		if _, isPrimitive := memoryPackPrimitiveTypes[expression.Name]; !isPrimitive && !isGenericTypeParameter(expression.Name) {
+			if def, err := c.schema.Resolve(expression.Name, scope, c.namespaceMappings); err == nil {
+				if _, mapped := c.namespaceMappings[def.Namespace]; !mapped {
+					key := def.QualifiedName()
+					if _, selected := c.declByKey[key]; !selected && def.IsMemoryPackOpaque {
+						if refBy, usedAsBase := c.baseTypeRefs[key]; usedAsBase {
+							return "", nil, fmt.Errorf(
+								"abstract or interface type %s has no [MemoryPackUnion] attributes (used as base of %s)",
+								key,
+								refBy,
+							)
+						}
+						if refBy, usedAsBase := c.schema.SelectedBaseReferrer(key); usedAsBase {
+							return "", nil, fmt.Errorf(
+								"abstract or interface type %s has no [MemoryPackUnion] attributes (used as base of %s)",
+								key,
+								refBy,
+							)
+						}
+						if prev, dup := c.packageIdents[def.Name]; dup && prev != key {
+							return "", nil, fmt.Errorf("duplicate Go type name %q across %s and %s", def.Name, prev, key)
+						}
+						lowerFile := strings.ToLower(def.Name + ".go")
+						if prev, dup := c.emittedFilesLower[lowerFile]; dup && prev != key {
+							return "", nil, fmt.Errorf("case-insensitive Go filename collision %q across %s and %s", def.Name+".go", prev, key)
+						}
+						c.packageIdents[def.Name] = key
+						c.emittedFilesLower[lowerFile] = key
+						c.opaqueMarkers[key] = def
+						return def.Name, nil, nil
+					}
+				}
+			}
+		}
+	}
+	return c.mapType(expression, scope)
+}
+
 func (c *memoryPackContext) mapType(
 	expression types.TypeExpr,
 	scope types.Scope,
@@ -634,7 +809,7 @@ func (c *memoryPackContext) mapType(
 		if expression.Element == nil {
 			return "", nil, fmt.Errorf("map array C# type: missing element")
 		}
-		elementType, imports, err := c.mapType(*expression.Element, scope)
+		elementType, imports, err := c.mapElement(*expression.Element, scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -664,7 +839,7 @@ func (c *memoryPackContext) mapGeneric(
 		if err := requireTypeArguments(expression.Name, args, 1); err != nil {
 			return "", nil, err
 		}
-		elem, imports, err := c.mapType(args[0], scope)
+		elem, imports, err := c.mapElement(args[0], scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -673,7 +848,7 @@ func (c *memoryPackContext) mapGeneric(
 		if err := requireTypeArguments(expression.Name, args, 2); err != nil {
 			return "", nil, err
 		}
-		elem, imports, err := c.mapType(args[1], scope)
+		elem, imports, err := c.mapElement(args[1], scope)
 		if err != nil {
 			return "", nil, err
 		}
@@ -691,17 +866,17 @@ func (c *memoryPackContext) mapGeneric(
 			// C# Dictionary keys cannot be null; Go map[string]V matches MemoryPack map encoding.
 			keyType = "string"
 		} else {
-			keyType, keyImports, err = c.mapType(args[0], scope)
+			keyType, keyImports, err = c.mapElement(args[0], scope)
 			if err != nil {
 				return "", nil, fmt.Errorf("map %s key type: %w", expression.Name, err)
 			}
 		}
-		valType, valImports, err := c.mapType(args[1], scope)
+		valType, valImports, err := c.mapElement(args[1], scope)
 		if err != nil {
 			return "", nil, fmt.Errorf("map %s value type: %w", expression.Name, err)
 		}
 		return fmt.Sprintf("map[%s]%s", keyType, valType), append(keyImports, valImports...), nil
-	case "Nullable":
+	case "Nullable", "System.Nullable":
 		if err := requireTypeArguments(expression.Name, args, 1); err != nil {
 			return "", nil, err
 		}
@@ -709,7 +884,7 @@ func (c *memoryPackContext) mapGeneric(
 		if err != nil {
 			return "", nil, err
 		}
-		if strings.HasPrefix(elem, "*") {
+		if strings.HasPrefix(elem, "*") || strings.HasPrefix(elem, "[]") || strings.HasPrefix(elem, "map[") {
 			return elem, imports, nil
 		}
 		return "*" + elem, imports, nil
@@ -748,10 +923,10 @@ func (c *memoryPackContext) mapCustom(
 		return decl.Name, nil, nil
 	case c.isUnion(decl):
 		return decl.Name, nil, nil
-	case decl.MemoryPackGenerateType == "Collection" || isKeyedCollection(decl) || isCollection(decl):
-		return decl.Name, nil, nil
 	case decl.IsAbstract || decl.IsInterface:
 		return "", nil, fmt.Errorf("abstract or interface type %s has no [MemoryPackUnion] attributes", decl.QualifiedName())
+	case isMemoryPackCollectionDecl(decl):
+		return decl.Name, nil, nil
 	default:
 		return "*" + decl.Name, nil, nil
 	}

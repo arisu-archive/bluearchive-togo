@@ -10,11 +10,13 @@ import (
 
 // Resolver handles type resolution and cross-reference discovery
 type Resolver struct {
-	registry           *Registry
-	namespaceMappings  map[string]string
-	logger             *logrus.Logger
-	dependencyExpander DependencyExpander
-	memoryPackMode     bool
+	registry             *Registry
+	namespaceMappings    map[string]string
+	logger               *logrus.Logger
+	dependencyExpander   DependencyExpander
+	memoryPackMode       bool
+	unmanagedStructs     map[string]bool
+	customFormatterAttrs map[string]bool
 }
 
 // DependencyExpander returns additional registry keys required by source
@@ -38,6 +40,33 @@ func WithMemoryPackMode(enabled bool) ResolverOption {
 	return func(r *Resolver) {
 		r.memoryPackMode = enabled
 	}
+}
+
+func (r *Resolver) ensureMemoryPackMeta() (map[string]bool, map[string]bool) {
+	if r.unmanagedStructs == nil {
+		if r.registry == nil {
+			r.customFormatterAttrs = make(map[string]bool)
+			r.unmanagedStructs = make(map[string]bool)
+		} else {
+			r.customFormatterAttrs = collectCustomFormatterAttributeTypes(r.registry, r.namespaceMappings)
+			r.unmanagedStructs = computeUnmanagedStructs(r.registry, r.namespaceMappings, r.customFormatterAttrs)
+		}
+	}
+	return r.unmanagedStructs, r.customFormatterAttrs
+}
+
+// UnmanagedStructs returns a defensive copy of the cached MemoryPack unmanaged
+// struct classification map, or nil if MemoryPack mode is not enabled.
+func (r *Resolver) UnmanagedStructs() map[string]bool {
+	if !r.memoryPackMode {
+		return nil
+	}
+	src, _ := r.ensureMemoryPackMeta()
+	out := make(map[string]bool, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
 }
 
 // MemoryPackDependencies returns all [MemoryPackUnion] subtype keys declared on class.
@@ -81,14 +110,22 @@ func resolveUnionTarget(
 	if strings.Contains(name, ".") && !strings.Contains(name, "<") {
 		normalizedName = strings.ReplaceAll(name, ".", "_")
 	}
-	if currentNamespace != "" {
-		if target, ok := registry.Lookup(currentNamespace + "." + name); ok {
+	for ns := currentNamespace; ns != ""; ns = enclosing(ns, ".") {
+		if target, ok := registry.Lookup(ns + "." + name); ok {
 			return target, true
 		}
 		if normalizedName != name {
-			if target, ok := registry.Lookup(currentNamespace + "." + normalizedName); ok {
+			if target, ok := registry.Lookup(ns + "." + normalizedName); ok {
 				return target, true
 			}
+		}
+	}
+	if target, ok := registry.Lookup("." + name); ok {
+		return target, true
+	}
+	if normalizedName != name {
+		if target, ok := registry.Lookup("." + normalizedName); ok {
+			return target, true
 		}
 	}
 	if len(usings) > 0 {
@@ -109,15 +146,45 @@ func resolveUnionTarget(
 			return usingMatches[0], true
 		}
 	}
-	if !strings.Contains(name, ".") {
-		if target, ok := registry.Lookup("." + name); ok && currentNamespace == "" {
-			return target, true
-		}
-	}
 	if target, err := registry.LookupByNameWithMappings(name, currentNamespace, namespaceMappings); err == nil {
 		return target, true
 	}
 	return nil, false
+}
+
+// resolveScopedTarget resolves rawType using C# lexical scoping precedence:
+// exact qualified lookup, enclosing nested classes, enclosing namespaces,
+// global namespace, using directives, and mapped fallback.
+func resolveScopedTarget(
+	registry *Registry,
+	rawType string,
+	currentNamespace string,
+	usings []string,
+	currentClass string,
+	namespaceMappings map[string]string,
+) (*ClassInfo, bool) {
+	name := strings.TrimSpace(rawType)
+	if name == "" {
+		return nil, false
+	}
+	if target, ok := registry.Lookup(name); ok {
+		return target, true
+	}
+	normalizedName := name
+	if strings.Contains(name, ".") && !strings.Contains(name, "<") {
+		normalizedName = strings.ReplaceAll(name, ".", "_")
+	}
+	for cls := currentClass; cls != ""; cls = enclosing(cls, "_") {
+		for _, candidate := range []string{
+			qualifiedTypeName(currentNamespace, cls+"_"+name),
+			qualifiedTypeName(currentNamespace, cls+"_"+normalizedName),
+		} {
+			if target, ok := registry.Lookup(candidate); ok {
+				return target, true
+			}
+		}
+	}
+	return resolveUnionTarget(registry, name, currentNamespace, usings, namespaceMappings)
 }
 
 // NewResolver creates a new type resolver
@@ -357,19 +424,23 @@ func (r *Resolver) collectMemoryPackReferencedTypes(class *ClassInfo) []string {
 		if isMemoryPackFrameworkInterface(expr.Name) {
 			continue
 		}
-		switch expr.Name {
+		shortBase := expr.Name
+		if idx := strings.LastIndexByte(shortBase, '.'); idx >= 0 {
+			shortBase = shortBase[idx+1:]
+		}
+		switch shortBase {
 		case "KeyedCollection":
 			if len(expr.Arguments) == 2 {
-				typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr.Arguments[1], class.Namespace, class.Usings, class.Name)...)
+				typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr.Arguments[1], class.Namespace, class.Usings, class.Name, true)...)
+				continue
 			}
-			continue
 		case "Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection":
 			if len(expr.Arguments) == 1 {
-				typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr.Arguments[0], class.Namespace, class.Usings, class.Name)...)
+				typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr.Arguments[0], class.Namespace, class.Usings, class.Name, true)...)
+				continue
 			}
-			continue
 		}
-		if target, ok := resolveUnionTarget(r.registry, expr.Name, class.Namespace, class.Usings, r.namespaceMappings); ok {
+		if target, ok := resolveScopedTarget(r.registry, expr.Name, class.Namespace, class.Usings, class.Name, r.namespaceMappings); ok {
 			if target.IsInterface && len(target.MemoryPackUnions) == 0 {
 				continue
 			}
@@ -377,50 +448,80 @@ func (r *Resolver) collectMemoryPackReferencedTypes(class *ClassInfo) []string {
 		}
 	}
 
-	for _, member := range collectMemoryPackRawMembers(class, false) {
+	unmanaged, _ := r.ensureMemoryPackMeta()
+	isUnmanaged := unmanaged[r.makeKey(class.Namespace, class.Name)]
+	for _, member := range collectMemoryPackRawMembers(class, isUnmanaged) {
 		expr, err := ParseTypeExpr(member.sourceType)
 		if err != nil {
 			continue
 		}
-		typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr, class.Namespace, class.Usings, class.Name)...)
+		typeNames = append(typeNames, r.extractTypeNamesFromExpr(expr, class.Namespace, class.Usings, class.Name, false)...)
 	}
 
 	return typeNames
 }
 
-func (r *Resolver) extractTypeNamesFromExpr(expr TypeExpr, currentNamespace string, usings []string, currentClass string) []string {
+func (r *Resolver) extractTypeNamesFromExpr(
+	expr TypeExpr,
+	currentNamespace string,
+	usings []string,
+	currentClass string,
+	allowOpaque bool,
+) []string {
 	switch expr.Kind {
-	case TypeNullable, TypeArray:
+	case TypeNullable:
 		if expr.Element == nil {
 			return nil
 		}
-		return r.extractTypeNamesFromExpr(*expr.Element, currentNamespace, usings, currentClass)
+		return r.extractTypeNamesFromExpr(*expr.Element, currentNamespace, usings, currentClass, false)
+	case TypeArray:
+		if expr.Element == nil {
+			return nil
+		}
+		return r.extractTypeNamesFromExpr(*expr.Element, currentNamespace, usings, currentClass, true)
 	case TypeNamed:
 		if len(expr.Arguments) > 0 {
+			if expr.Name == "KeyedCollection" && len(expr.Arguments) == 2 {
+				return r.extractTypeNamesFromExpr(expr.Arguments[1], currentNamespace, usings, currentClass, true)
+			}
+			isCollection := isMemoryPackCollectionGeneric(expr.Name)
 			var out []string
-			if !r.isGenericCollectionType(expr.Name) {
+			if !isCollection && !r.isGenericCollectionType(expr.Name) && expr.Name != "System.Nullable" {
 				if target, ok := resolveUnionTarget(r.registry, expr.Name, currentNamespace, usings, r.namespaceMappings); ok {
 					out = append(out, r.makeKey(target.Namespace, target.Name))
 				}
 			}
 			for _, arg := range expr.Arguments {
-				out = append(out, r.extractTypeNamesFromExpr(arg, currentNamespace, usings, currentClass)...)
+				out = append(out, r.extractTypeNamesFromExpr(arg, currentNamespace, usings, currentClass, isCollection)...)
 			}
 			return out
 		}
 		if r.isPrimitiveType(expr.Name) || isUnityBuiltinType(expr.Name) {
 			return nil
 		}
-		if currentClass != "" {
-			if target, ok := resolveUnionTarget(r.registry, currentClass+"_"+expr.Name, currentNamespace, usings, r.namespaceMappings); ok {
-				return []string{r.makeKey(target.Namespace, target.Name)}
-			}
+		target, ok := resolveScopedTarget(r.registry, expr.Name, currentNamespace, usings, currentClass, r.namespaceMappings)
+		if !ok {
+			return nil
 		}
-		if target, ok := resolveUnionTarget(r.registry, expr.Name, currentNamespace, usings, r.namespaceMappings); ok {
-			return []string{r.makeKey(target.Namespace, target.Name)}
+		_, customFormatterAttrs := r.ensureMemoryPackMeta()
+		if allowOpaque && isMemoryPackOpaque(target, r.registry, r.namespaceMappings, customFormatterAttrs) {
+			return nil
 		}
+		return []string{r.makeKey(target.Namespace, target.Name)}
 	}
 	return nil
+}
+
+func isMemoryPackCollectionGeneric(name string) bool {
+	switch name {
+	case "List", "IEnumerable", "IList", "ICollection", "IReadOnlyList", "IReadOnlyCollection",
+		"Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection",
+		"HashSet", "ISet", "KeyedCollection",
+		"Dictionary", "IDictionary", "IReadOnlyDictionary":
+		return true
+	default:
+		return false
+	}
 }
 
 func isMemoryPackFrameworkInterface(name string) bool {
