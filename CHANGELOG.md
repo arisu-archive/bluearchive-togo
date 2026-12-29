@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.10.0](https://github.com/arisu-archive/bluearchive-togo/compare/v1.9.1...v1.10.0) (2026-12-29)
+
+
+### Features
+
+* **memorypack:** support unmanaged private fields and opaque collection elements ([1a9dd32](https://github.com/arisu-archive/bluearchive-togo/commit/1a9dd32f5432210cde1495d10e1f3efba9bdc870))
+* **memorypack:** support unmanaged private fields and opaque collection elements ([aa8a537](https://github.com/arisu-archive/bluearchive-togo/commit/aa8a537caa8d8e4cb0417da04878fcde80e1201f))
+
 ## [1.9.1](https://github.com/arisu-archive/bluearchive-togo/compare/v1.9.0...v1.9.1) (2026-12-25)
 
 
