@@ -1,75 +1,167 @@
-# Blue Archive TOGO — C# to Go and Python Model Converter
+<div align="center">
 
-![Global Version](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fba.pokeguy.dev%2Fcom.nexon.bluearchive%2Fversion.txt&query=%24&prefix=v&style=for-the-badge&logo=nexon&label=Global&color=0099ff) ![Japan Version](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fba.pokeguy.dev%2Fcom.YostarJP.BlueArchive%2Fversion.txt&query=%24&prefix=v&style=for-the-badge&logo=googleplay&label=Yostar&color=7d3cc8)
+<h1>Blue Archive TOGO</h1>
 
-[![Go Version](https://img.shields.io/github/go-mod/go-version/arisu-archive/bluearchive-togo?style=for-the-badge)](go.mod)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/arisu-archive/bluearchive-togo/ci.yml?style=for-the-badge)](https://github.com/arisu-archive/bluearchive-togo/actions)
-[![Coverage Status](https://img.shields.io/codecov/c/github/arisu-archive/bluearchive-togo?style=for-the-badge)](https://codecov.io/gh/arisu-archive/bluearchive-togo)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
+<p>Convert decompiled C# models into deterministic Go JSON structs, strongly-typed Go MemoryPack DAOs, and Pydantic v2 Python models.</p>
 
-Blue Archive TOGO is a command-line tool that converts decompiled C# data models into Go source or Pydantic v2 Python models. It uses tree-sitter and project-specific heuristics to preserve model relationships and JSON wire shapes.
+<p>
+  <img alt="Global Version" src="https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fba.pokeguy.dev%2Fcom.nexon.bluearchive%2Fversion.txt&query=%24&prefix=v&style=for-the-badge&logo=nexon&label=Global&color=0099ff" />
+  <img alt="Japan Version" src="https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fba.pokeguy.dev%2Fcom.YostarJP.BlueArchive%2Fversion.txt&query=%24&prefix=v&style=for-the-badge&logo=googleplay&label=Yostar&color=7d3cc8" />
+  <a href="go.mod"><img alt="Go Version" src="https://img.shields.io/github/go-mod/go-version/arisu-archive/bluearchive-togo?style=for-the-badge" /></a>
+  <a href="https://github.com/arisu-archive/bluearchive-togo/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/arisu-archive/bluearchive-togo/ci.yml?branch=master&style=for-the-badge&label=CI" /></a>
+  <a href="https://github.com/arisu-archive/bluearchive-togo/releases"><img alt="Release" src="https://img.shields.io/github/v/release/arisu-archive/bluearchive-togo?style=for-the-badge" /></a>
+  <a href="LICENSE"><img alt="License: GPL-2.0" src="https://img.shields.io/badge/License-GPL--2.0-blue.svg?style=for-the-badge" /></a>
+</p>
 
-## Contents
+<p>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#options">Options</a> ·
+  <a href="#output-layout">Output layout</a> ·
+  <a href="#development">Development</a> ·
+  <a href="#license">License</a>
+</p>
 
-- [Features](#features)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Output layout](#output-layout)
-- [Type mappings](#type-mappings)
-- [How it works](#how-it-works)
-- [Development](#development)
-- [Limitations](#limitations)
-- [License](#license)
+</div>
 
-## Features
+Blue Archive TOGO (`ba-togo`) parses decompiled C# source files with tree-sitter and emits ready-to-use Go JSON models, Go [MemoryPack](https://github.com/arisu-archive/memorypack-go) DAOs, or Python Pydantic v2 models while preserving references, inheritance, enums, and wire layouts.
 
-- Generates Go structs or Pydantic v2 Python models from the same C# input.
-- Parses once when generating both targets, then writes target-specific artifacts as one validated batch.
-- Preserves references, interfaces, inheritance, enums, JSON aliases, and supported converter wire formats.
-- Recursively processes directories of decompiled C# files.
-- Supports Go namespace mappings, import aliases, and JSON tag options.
-- Produces deterministic Python modules for Python 3.11 or newer.
+## Quick start
+
+Build `ba-togo` (requires Go and a C compiler for CGO) and write generated outputs into a temporary directory outside the repository tree:
+
+```bash
+work="$(mktemp -d /tmp/ba-togo-quickstart.XXXXXX)"
+go build -o "$work/ba-togo" ./cmd/ba-togo
+
+cat <<'EOF' > "$work/models.cs"
+namespace MX.NetworkProtocol
+{
+    public class ResponsePacket
+    {
+        public long ServerNotification { get; set; }
+    }
+
+    public enum Mode
+    {
+        None = 0,
+        Active = 1
+    }
+
+    public class AccountInfo
+    {
+        public long UserId { get; set; }
+        public string Nickname { get; set; }
+        public Mode Mode { get; set; }
+    }
+}
+EOF
+
+# Generate Go JSON and Python Pydantic models from a namespace
+"$work/ba-togo" convert \
+  --input "$work/models.cs" \
+  --output "$work/out-models" \
+  --module github.com/example/models \
+  --namespace MX.NetworkProtocol \
+  --target go,python
+
+# Generate Go MemoryPack DAOs from a root type closure
+"$work/ba-togo" convert \
+  --input cmd/ba-togo/testdata/battle_dao.cs \
+  --output "$work/out-memorypack" \
+  --module github.com/example/models \
+  --roots MX.GameData.DAO.Battle.SampleEffectDAO \
+  --target go-memorypack
+```
+
+Verified output for the first command (compiles cleanly as a standalone Go package):
+
+```text
+$work/out-models/
+├── go/
+│   ├── AccountInfo.go
+│   ├── Mode.go
+│   ├── ResponsePacket.go
+│   ├── mx_types.go
+│   └── unity_types.go
+└── python/
+    ├── __init__.py
+    └── models.py
+```
+
+And for the `go-memorypack` command:
+
+```text
+$work/out-memorypack/
+├── SampleEffectDAO.go
+├── SampleHitDAO.go
+├── SampleStat.go
+├── decode.go
+├── unions.go
+└── unity_types.go
+```
+
+## Highlights
+
+- **Three backends from a single parse**: Emit `go`, `go-memorypack`, and `python` outputs in one command; repeated or comma-separated `--target` values are deduplicated.
+- **Namespace or root-closure selection**: Convert everything under `--namespace` (exact or `Prefix.*`) or trace only the transitive dependency closure starting from fully-qualified `--roots`.
+- **Strongly-typed Go MemoryPack DAOs**: Targets [`github.com/arisu-archive/memorypack-go/v2`](https://github.com/arisu-archive/memorypack-go), supporting `[MemoryPackable]` classes/structs/unions (`unions.go`), unmanaged structs with private fields and physical layout padding, opaque abstract/interface collection markers, and typed `decode.go` entrypoints with trailing-byte and finite-float checks.
+- **Deterministic Pydantic v2 output**: Generates Python 3.11+ / Pydantic v2 `models.py` and `__init__.py` with built-in support for project-specific JSON converters.
+- **Go package controls**: Map C# namespaces to external Go imports with optional import aliases (`--map`), and add `omitempty` or `omitzero` JSON struct tags (`--omit-empty`, `--omit-zero`) on `go` output.
+- **Validated writes and clean cancellation**: Validates every output path before writing files and cancels cleanly on `SIGINT`/`SIGTERM` without leaving partial artifacts on disk.
 
 ## Installation
 
-### From Source
+### Pre-built binaries
 
-```bash
-git clone https://github.com/arisu-archive/bluearchive-togo
-cd bluearchive-togo
-go build -o ba-togo ./cmd/ba-togo
-```
+Download `ba-togo-linux-amd64` or `ba-togo-windows-amd64.exe` from the [Releases page](https://github.com/arisu-archive/bluearchive-togo/releases).
 
-### Go Install
+### Go install
+
+Requires a C compiler (CGO is required by `github.com/smacker/go-tree-sitter`):
 
 ```bash
 go install github.com/arisu-archive/bluearchive-togo/cmd/ba-togo@latest
 ```
 
-### Pre-built Binaries
+### From source
 
-Download the latest release from the [Releases page](https://github.com/arisu-archive/bluearchive-togo/releases).
+```bash
+git clone https://github.com/arisu-archive/bluearchive-togo.git
+cd bluearchive-togo
+go build -o ba-togo ./cmd/ba-togo
+```
 
 ## Usage
 
-### Go output
+### Go JSON models (`go`)
 
-Generate Go source with an explicit target:
+Go is the default target (`--target go` may be omitted). Go targets require `--module`:
 
 ```bash
 ba-togo convert \
   --input ./decompiled_csharp \
   --output ./generated_go \
   --module github.com/myuser/myproject \
-  --namespace "MX.NetworkProtocol" \
-  --target go
+  --namespace "MX.NetworkProtocol"
 ```
 
-The `--target go` argument is optional because Go is the default target. Go output requires `--module`.
+### Go MemoryPack DAOs (`go-memorypack`)
 
-### Python output
+Use `--target go-memorypack` with `--roots` to generate a self-contained MemoryPack package targeting `github.com/arisu-archive/memorypack-go/v2`. When `--roots` is set, `--namespace` is optional and `decode.go` is emitted for each root type:
 
-Generate a Pydantic package directly below the output directory:
+```bash
+ba-togo convert \
+  --input ./decompiled_csharp \
+  --output ./generated_battle \
+  --module github.com/myuser/myproject \
+  --roots "MX.GameData.DAO.Battle.SkillLogicDAO" \
+  --target go-memorypack
+```
+
+Multiple roots can be comma-separated or repeated (`--roots A,B` or `--roots A --roots B`).
+
+### Python Pydantic v2 models (`python`)
 
 ```bash
 ba-togo convert \
@@ -79,11 +171,11 @@ ba-togo convert \
   --target python
 ```
 
-Generated Python requires Python 3.11 or newer and Pydantic v2 at consumption time. The converter does not install Python or Pydantic.
+Generated Python modules require Python 3.11+ and Pydantic v2 at runtime. `ba-togo` does not install Python or Pydantic.
 
-### Combined output
+### Combined targets
 
-Generate both targets from one parse:
+Generate multiple targets from one parse by comma-separating or repeating `--target`:
 
 ```bash
 ba-togo convert \
@@ -94,11 +186,9 @@ ba-togo convert \
   --target go,python
 ```
 
-Targets can also be repeated, such as `--target go --target python`. Repeated targets are deduplicated.
-
 ### Go namespace mappings
 
-Map a C# namespace to an external Go import path, optionally with an import alias:
+Map a C# namespace to an external Go import path, with an optional import alias:
 
 ```bash
 ba-togo convert \
@@ -110,37 +200,47 @@ ba-togo convert \
   --map "MX.Core=coremodels:github.com/myuser/myproject/core"
 ```
 
-Namespace mappings, import aliases, `--omit-empty`, and `--omit-zero` affect only Go output. Python resolution still includes reachable mapped C# models.
+> [!NOTE]
+> `--map` applies to `go` and `go-memorypack` targets (mapped namespaces are imported rather than regenerated). `--omit-empty` and `--omit-zero` apply only to `go` JSON struct tags. Python resolution always includes reachable models in `models.py`.
 
-### Command-line options
+## Options
+
+### `convert` flags
 
 | Flag | Short | Description | Required |
 | --- | --- | --- | --- |
-| `--input` | `-i` | Decompiled C# file or directory | Yes |
+| `--input` | `-i` | Decompiled C# file or directory (scanned recursively for `*.cs`) | Yes |
 | `--output` | `-o` | Destination directory | Yes |
-| `--namespace` | `-n` | Exact namespace or a prefix ending in `.*` | Yes |
-| `--target` | | `go`, `python`, or a comma-separated/repeated combination; defaults to `go` | No |
-| `--module` | `-m` | Go module base path | When Go is selected |
-| `--map` | | Go mapping in `Namespace=importPath` or `Namespace=alias:importPath` form; repeatable | No |
-| `--omit-empty` | | Add `omitempty` to generated Go JSON tags | No |
-| `--omit-zero` | | Add `omitzero` to generated Go JSON tags | No |
+| `--namespace` | `-n` | Exact C# namespace or prefix ending in `.*` | Unless `--roots` is set |
+| `--roots` | | Fully-qualified C# root type names for transitive closure (comma-separated or repeatable) | Unless `--namespace` is set |
+| `--target` | | Output target: `go`, `python`, or `go-memorypack` (comma-separated or repeatable; default `go`) | No |
+| `--module` | `-m` | Go module base path | When `go` or `go-memorypack` is selected |
+| `--map` | | Go namespace mapping as `Namespace=importPath` or `Namespace=alias:importPath` (repeatable) | No |
+| `--omit-empty` | | Add `omitempty` to generated `go` JSON struct tags | No |
+| `--omit-zero` | | Add `omitzero` to generated `go` JSON struct tags | No |
+
+### Global flags
+
+| Flag | Short | Description |
+| --- | --- | --- |
+| `--verbose` | `-v` | Enable debug logging (written to `stderr`) |
+| `--json` | `-j` | Emit structured JSON logs via logrus (written to `stderr`) |
+| `--version` | | Print the `ba-togo` version and exit |
+| `--help` | `-h` | Show command help |
 
 ## Output layout
 
-With one selected target, artifacts are written directly below `--output`:
+With a single selected target, artifacts are written directly below `--output`:
 
 ```text
-generated_go/
-├── unity_types.go
-├── mx_types.go
-└── AccountInfo.go
-
-generated_python/
-├── __init__.py
-└── models.py
+generated_go/                  generated_memorypack/          generated_python/
+├── unity_types.go             ├── unity_types.go             ├── __init__.py
+├── mx_types.go                ├── unions.go    (if unions)   └── models.py
+└── AccountInfo.go             ├── decode.go    (if --roots)
+                               └── SampleEffectDAO.go
 ```
 
-With both targets, separate target directories prevent filename collisions:
+With multiple targets, each target writes into its own subdirectory (`go/`, `go-memorypack/`, `python/`) to avoid filename collisions:
 
 ```text
 generated/
@@ -155,7 +255,43 @@ generated/
 
 ## Type mappings
 
-### Python
+<details>
+<summary><strong>Go JSON (<code>--target go</code>)</strong></summary>
+
+| C# input | Go output |
+| --- | --- |
+| `sbyte`, `short`, `int`, `long` | `int8`, `int16`, `int32`, `int64` |
+| `byte`, `ushort`, `uint`, `ulong` | `byte`, `uint16`, `uint32`, `uint64` |
+| `float`, `double`, `decimal` | `float32`, `float64`, `float64` |
+| `bool`, `string`, `char`, `object` | `bool`, `string`, `rune`, `any` |
+| `DateTime` | `MxTime` |
+| `TimeSpan` | `time.Duration` |
+| `T[]`, `List<T>`, `IEnumerable<T>`, etc. | `[]T` |
+| `Dictionary<K, V>` | `*mapx.OrderedMap[K, V]` |
+| `T?`, `Nullable<T>` | `*T` |
+| `TypedJsonWrapper<T>` | `T` |
+| Unity vectors, `Quaternion`, `Color` | Generated helpers in `unity_types.go` |
+
+</details>
+
+<details>
+<summary><strong>Go MemoryPack (<code>--target go-memorypack</code>)</strong></summary>
+
+| C# input | Go output |
+| --- | --- |
+| `bool`, `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong` | `bool`, `byte`, `int8`, `int16`, `uint16`, `int32`, `uint32`, `int64`, `uint64` |
+| `float`, `double`, `char` | `float32`, `float64`, `uint16` |
+| `string` | `*string` |
+| `T?`, `Nullable<T>` | `*T` (if not already nullable) |
+| `T[]`, `List<T>`, `HashSet<T>`, `IEnumerable<T>`, etc. | `[]T` |
+| Opaque abstract/interface collection elements (without `[MemoryPackUnion]`) | Generated opaque marker type |
+| `[MemoryPackUnion]` abstract base / interface | Go interface + `unions.go` registration |
+| Unity vectors, `Quaternion`, `Color` | Generated helpers in `unity_types.go` |
+
+</details>
+
+<details>
+<summary><strong>Python Pydantic v2 (<code>--target python</code>)</strong></summary>
 
 | C# input | Python output |
 | --- | --- |
@@ -169,89 +305,78 @@ generated/
 | `T?`, `Nullable<T>` | `T \| None` |
 | Arrays and list-like generics | `list[T]` |
 | Dictionaries | `dict[K, V]` |
-| `KeyValuePair<K,V>` | `tuple[K, V]` |
+| `KeyValuePair<K, V>` | `tuple[K, V]` |
 | Tuple types | `tuple[T1, T2, ...]` |
 | `TypedJsonWrapper<T>` | `T` |
-| Custom classes and enums | Generated model or enum name |
-| Unity vector and color types | Generated shared Pydantic helper models |
+| Custom classes and enums | Generated Pydantic model or `Enum` |
+| Unity vectors, `Quaternion`, `Color` | Generated shared Pydantic helper models |
 
-Python integers do not preserve C# fixed-width constraints.
+Python integers do not enforce C# fixed-width bounds.
 
-### Go
-
-| C# input | Go output |
-| --- | --- |
-| `int`, `Int32` | `int32` |
-| `long`, `Int64` | `int64` |
-| `string` | `string` |
-| `bool` | `bool` |
-| `float` | `float32` |
-| `double` | `float64` |
-| `DateTime` | `MxTime` |
-| `TimeSpan` | `time.Duration` |
-| `List<T>` | `[]T` |
-| `Dictionary<K,V>` | `*mapx.OrderedMap[K, V]` |
-| `T?` | `*T` |
+</details>
 
 ## How it works
 
-The parser builds one shared registry of C# classes. Each selected target resolves the models it needs, its backend generates artifacts in memory, and the writer validates the complete artifact batch before creating files.
+`ba-togo` runs a strict, acyclic pipeline split across `cmd/ba-togo` and 10 `internal/` packages (with CGO isolated solely inside `internal/parser`):
 
-```mermaid
-flowchart LR
-    A[CLI options] --> B[C# parser]
-    B --> C[Shared class registry]
-    C --> D[Go resolution with namespace mappings]
-    C --> E[Python resolution without Go mappings]
-    D --> F[Go backend]
-    E --> G[Python backend]
-    F --> H[Artifact batch]
-    G --> H
-    H --> I[Path validation and file output]
+```text
+CLI options (cmd/ba-togo -> internal/cli)
+  -> C# parser (internal/parser, tree-sitter CGO)
+  -> Shared class registry (internal/csharp)
+  -> Per-target resolution & schema normalization (internal/resolve, internal/memorypack, internal/schema)
+  -> Target code generation (internal/golang, internal/python)
+  -> Path-validated batch file output (internal/artifact)
 ```
 
-Go namespace mappings deliberately exclude mapped dependencies from Go generation because they are imported from the configured package. Python has no external import mapping, so its resolution includes the reachable model in `models.py`.
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for package boundaries and design details.
 
 ## Development
 
-Development requires Go 1.24.3 or newer. Build and verify the CLI with:
+Development requires:
+
+- Go (`go 1.24.3` with `toolchain go1.27.5` declared in [`go.mod`](go.mod))
+- A C compiler (required for CGO via `github.com/smacker/go-tree-sitter`)
+- [Task](https://taskfile.dev/) (`task`)
+
+All repository tools (`golangci-lint`, `lefthook`, `govulncheck`, `actionlint`, `gitleaks`, `editorconfig-checker`, `pinact`) are version-pinned in [`Taskfile.yml`](Taskfile.yml) and run via `go run ...@version`:
 
 ```bash
-go build -o ba-togo ./cmd/ba-togo
-go test ./...
-go vet ./...
+task doctor            # Show active Go and pinned tool versions
+task hooks:install     # Install Lefthook Git hooks
+task ci                # Run full local CI suite (build, vet, vet:cross, fmt, lint, mod, hooks, editorconfig, actions, secrets, test:race)
+task vulncheck         # Run govulncheck against reachable packages
 ```
+
+To run the Python/Pydantic v2 runtime integration tests (tagged `//go:build integration`), install the pinned Python test dependency and run `task test:integration`:
+
+```bash
+python3 -m pip install -r requirements-test.txt
+task test:integration
+```
+
+`task vet:cross` runs Windows CGO `go vet` via `x86_64-w64-mingw32-gcc` on Linux CI (and locally when MinGW is installed), and runs natively on Windows.
+
+Further documentation:
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — 10-package `internal/` layout and CGO boundary
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — setup, `Taskfile.yml` tasks, and Lefthook Git hooks
+- [`SECURITY.md`](SECURITY.md) — vulnerability reporting policy
+- [`docs/README.md`](docs/README.md) — documentation index and historical design specs
 
 ## Limitations
 
-Blue Archive TOGO is designed for data structure conversion and has the following limitations:
-
-- Does not convert method bodies or application logic.
-- Does not preserve C# runtime semantics.
-- Supports common generic model shapes rather than arbitrary generic behavior.
-- Does not convert delegates or events; only supported serialization attributes affect output.
-- Requires C# source in a form that tree-sitter can parse and the converter heuristics can recognize.
-- Is intended for data models and DTOs, not full application translation.
-
-## Contributing
-
-Contributions are welcome. Before opening a pull request:
-
-1. Add focused tests for behavior changes.
-2. Run `gofmt` on changed Go files.
-3. Run `go test ./...` and `go vet ./...`.
+- Converts data structures, enums, and serialization metadata only; method bodies and application logic are not translated.
+- Does not preserve C# runtime behavior, delegates, or events.
+- Supports common generic model shapes rather than arbitrary generic constraints.
+- Conversion accuracy depends on decompiled C# input that tree-sitter and the converter rules can recognize.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **GNU General Public License v2.0 (GPL-2.0)** — see [`LICENSE`](LICENSE) for details.
 
 ## Acknowledgments
 
-- [tree-sitter](https://tree-sitter.github.io/) for powerful parsing infrastructure
-- [tree-sitter-c-sharp](https://github.com/tree-sitter/tree-sitter-c-sharp) for C# grammar
-- [Cobra](https://github.com/spf13/cobra) for CLI framework
-- Blue Archive community for inspiration and support
-
----
-
-**Disclaimer**: This tool is designed for converting decompiled C# data structures. Conversion accuracy depends on the quality of the decompiled source code. Method bodies and runtime behavior are not preserved.
+- [tree-sitter](https://tree-sitter.github.io/) and [tree-sitter-c-sharp](https://github.com/tree-sitter/tree-sitter-c-sharp) for C# parsing
+- [Cobra](https://github.com/spf13/cobra) for the CLI framework
+- [memorypack-go](https://github.com/arisu-archive/memorypack-go) for the Go MemoryPack runtime
+- The Blue Archive community for research and tooling support

@@ -1,0 +1,8 @@
+package memorypack
+
+type SampleStat struct {
+	Id int32 `json:"id"`
+	Power int32 `json:"Power"`
+}
+
+func (SampleStat) MemoryPackUnmanaged() {}

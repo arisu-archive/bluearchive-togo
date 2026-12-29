@@ -1,0 +1,24 @@
+package memorypack
+
+import (
+	"encoding/json"
+)
+
+type SampleHitDAO struct {
+	SampleEffectDAOBase
+	Stat SampleStat `json:"Stat"`
+	DamageRate int32 `json:"DamageRate"`
+}
+
+func (*SampleHitDAO) isSampleEffectDAO() {}
+
+func (v SampleHitDAO) MarshalJSON() ([]byte, error) {
+	type alias SampleHitDAO
+	return json.Marshal(struct {
+		MemoryPackJSONType string `json:"$type"`
+		alias
+	}{
+		MemoryPackJSONType: "SampleHitDAO",
+		alias:              alias(v),
+	})
+}

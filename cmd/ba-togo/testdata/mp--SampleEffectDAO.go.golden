@@ -1,0 +1,10 @@
+package memorypack
+
+type SampleEffectDAO interface {
+	isSampleEffectDAO()
+}
+
+type SampleEffectDAOBase struct {
+	Level int32 `json:"Level"`
+	GroupId *string `json:"GroupId"`
+}

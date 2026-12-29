@@ -1,0 +1,7 @@
+package gopython
+
+type AccountInfo struct {
+	UserId int64
+	Nickname string
+	Mode Mode
+}

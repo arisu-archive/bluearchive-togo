@@ -1,8 +1,8 @@
 {
-    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-    "extends": [
-        "github>arisu-archive/renovate-config",
-        "github>arisu-archive/renovate-config:golang",
-        "github>arisu-archive/renovate-config:github-actions"
-    ]
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>arisu-archive/renovate-config",
+    "github>arisu-archive/renovate-config:golang",
+    "github>arisu-archive/renovate-config:github-actions"
+  ]
 }

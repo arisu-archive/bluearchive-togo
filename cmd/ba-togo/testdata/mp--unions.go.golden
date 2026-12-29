@@ -1,0 +1,17 @@
+package memorypack
+
+import (
+	"fmt"
+	memorypack "github.com/arisu-archive/memorypack-go/v2"
+)
+
+func init() {
+	mustRegisterUnion := func(name string, err error) {
+		if err != nil {
+			panic(fmt.Sprintf("register MemoryPack union %s: %v", name, err))
+		}
+	}
+	mustRegisterUnion("SampleEffectDAO", memorypack.RegisterUnion[SampleEffectDAO](
+		memorypack.UnionMember{Tag: 0, Value: (*SampleHitDAO)(nil)},
+	))
+}
