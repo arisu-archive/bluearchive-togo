@@ -129,6 +129,105 @@ func (c *ClassInfo) IsCollectionSubclass() bool {
 	return false
 }
 
+// isGenericCollectionBaseExpr reports whether expr is a known generic collection
+// base type with matching arity (2 for KeyedCollection, 1 for Collection/*).
+func isGenericCollectionBaseExpr(expr TypeExpr) bool {
+	if expr.Kind != TypeNamed {
+		return false
+	}
+	short := expr.Name
+	if idx := strings.LastIndexByte(short, '.'); idx >= 0 {
+		short = short[idx+1:]
+	}
+	switch short {
+	case "KeyedCollection":
+		return len(expr.Arguments) == 2
+	case "Collection", "ObservableCollection", "ReadOnlyCollection", "ReadOnlyObservableCollection":
+		return len(expr.Arguments) == 1
+	default:
+		return false
+	}
+}
+
+// isCollectionSubclassInRegistry reports whether class directly or transitively
+// extends a known generic collection base type (handling whitespace,
+// namespace-qualified base names, and enclosing nested-class scopes via ParseTypeExpr).
+func isCollectionSubclassInRegistry(
+	class *ClassInfo,
+	registry *Registry,
+	namespaceMappings map[string]string,
+) bool {
+	if class == nil {
+		return false
+	}
+	visiting := make(map[string]bool)
+	var check func(*ClassInfo) bool
+	check = func(cur *ClassInfo) bool {
+		if cur == nil {
+			return false
+		}
+		key := qualifiedClassName(cur)
+		if visiting[key] {
+			return false
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
+
+		if cur.MemoryPackGenerateType == "Collection" {
+			return true
+		}
+		for _, rawBase := range cur.BaseTypes {
+			expr, err := ParseTypeExpr(rawBase)
+			if err != nil || expr.Kind != TypeNamed {
+				continue
+			}
+			if isGenericCollectionBaseExpr(expr) {
+				return true
+			}
+			if registry != nil {
+				if target, ok := resolveScopedTarget(registry, expr.Name, cur.Namespace, cur.Usings, cur.Name, namespaceMappings); ok {
+					if check(target) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	return check(class)
+}
+
+// isMemoryPackOpaque reports whether class is an abstract class or interface
+// without [MemoryPackable], [MemoryPackUnion], custom formatters, or a
+// collection base. Such types have no MemoryPack formatter and are permitted
+// only as collection/array elements.
+func isMemoryPackOpaque(
+	class *ClassInfo,
+	registry *Registry,
+	namespaceMappings map[string]string,
+	customFormatterAttrs map[string]bool,
+) bool {
+	if class == nil || class.IsEnum || class.IsStruct {
+		return false
+	}
+	if !(class.IsAbstract || class.IsInterface) {
+		return false
+	}
+	if class.IsMemoryPackable || len(class.MemoryPackUnions) > 0 {
+		return false
+	}
+	if len(class.MemoryPackCustomFormatters) > 0 {
+		return false
+	}
+	if _, ok := findCustomFormatterAttribute(class.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
+		return false
+	}
+	if isCollectionSubclassInRegistry(class, registry, namespaceMappings) {
+		return false
+	}
+	return true
+}
+
 // NewRegistry creates a new type registry
 func NewRegistry() *Registry {
 	return &Registry{

@@ -750,6 +750,119 @@ namespace TestNS
 `,
 			wantFields: []string{"Name", "Size", "Crc", "Includes"},
 		},
+		{
+			name:       "restored_target_sort_rule_with_wire_order_verified_comment",
+			root:       "MX.Logic.Skills.TargetSortRule",
+			structName: "TargetSortRule",
+			csSource: `
+using System;
+using System.Collections.Generic;
+using MemoryPack;
+using Newtonsoft.Json;
+
+namespace MX.Logic.Skills
+{
+	public enum TargetSortCriteria { None = 0, Distance = 4 }
+	public enum StatType { None = 0 }
+	public enum TargetSortOrder { None = 0, Highest = 2 }
+	public struct Hash64 { public ulong Value; }
+
+	[Serializable]
+	[MemoryPackable(GenerateType.Object)]
+	public struct TargetSortRule : IMemoryPackable<TargetSortRule>
+	{
+		// Fields
+		public static readonly TargetSortRule Empty; // 0x00
+		[JsonIgnore]
+		public bool IsValid { get; } // 0x089EB5DC-0x089EB5EC // wire-order: verified
+		public TargetSortCriteria SortCriteria; // 0x00
+		public StatType SortStat; // 0x04
+		public string SortParameter; // 0x08
+		public TargetSortOrder OrderBy; // 0x10
+		public int Reindexing; // 0x14
+		public int AllowedSummonedCount; // 0x18
+		[JsonIgnore]
+		[MemoryPackIgnore]
+		public List<Hash64> SortParameterHashes; // 0x20
+
+		// Properties
+		[JsonIgnore]
+		public bool RandomTargetSelect { get; } // 0x089EB7A8-0x089EB7B8
+
+		// Methods
+		public bool ShouldSerializeReindexing(); // 0x089EB5EC-0x089EB614
+		public bool ShouldSerializeAllowedSummonedCount(); // 0x089EB614-0x089EB624
+		public IReadOnlyList<Hash64> GetSortParameterHashes(); // 0x089EB624-0x089EB7A8
+		public bool Equals(TargetSortRule other); // 0x089EB7B8-0x089EB7F4
+	}
+}
+`,
+			wantFields: []string{
+				"IsValid",
+				"SortCriteria",
+				"SortStat",
+				"SortParameter",
+				"OrderBy",
+				"Reindexing",
+				"AllowedSummonedCount",
+				"RandomTargetSelect",
+			},
+		},
+		{
+			name:       "restored_mid_struct_verified_comment_preserves_lexical_order",
+			root:       "MX.Logic.Skills.RestoredMidRule",
+			structName: "RestoredMidRule",
+			csSource: `
+using System.Collections.Generic;
+using MemoryPack;
+using Newtonsoft.Json;
+
+namespace MX.Logic.Skills
+{
+	public enum TargetSortCriteria { None = 0, Distance = 4 }
+	public enum StatType { None = 0 }
+	public enum TargetSortOrder { None = 0, Highest = 2 }
+	public struct Hash64 { public ulong Value; }
+
+	[MemoryPackable(GenerateType.Object)]
+	public struct RestoredMidRule : IMemoryPackable<RestoredMidRule>
+	{
+		// Fields
+		public static readonly RestoredMidRule Empty; // 0x00
+		public TargetSortCriteria SortCriteria; // 0x00
+		[JsonIgnore]
+		public bool IsValid { get; } // 0x089EB5DC-0x089EB5EC // wire-order: verified
+		public StatType SortStat; // 0x04
+		public string SortParameter; // 0x08
+		public TargetSortOrder OrderBy; // 0x10
+		public int Reindexing; // 0x14
+		public int AllowedSummonedCount; // 0x18
+		[JsonIgnore]
+		[MemoryPackIgnore]
+		public List<Hash64> SortParameterHashes; // 0x20
+
+		// Properties
+		[JsonIgnore]
+		public bool RandomTargetSelect { get; } // 0x089EB7A8-0x089EB7B8
+
+		// Methods
+		public bool ShouldSerializeReindexing(); // 0x089EB5EC-0x089EB614
+		public bool ShouldSerializeAllowedSummonedCount(); // 0x089EB614-0x089EB624
+		public IReadOnlyList<Hash64> GetSortParameterHashes(); // 0x089EB624-0x089EB7A8
+	}
+}
+`,
+			wantFields: []string{
+				"SortCriteria",
+				"IsValid",
+				"SortStat",
+				"SortParameter",
+				"OrderBy",
+				"Reindexing",
+				"AllowedSummonedCount",
+				"RandomTargetSelect",
+			},
+		},
 	}
 
 	for _, tc := range tests {

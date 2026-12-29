@@ -147,6 +147,7 @@ func (c *Converter) buildGenerationJobs(registry *types.Registry) ([]generationJ
 				types.WithMemoryPackSchema(),
 				types.WithSchemaRoots(c.roots),
 				types.WithSchemaNamespaceMappings(resolutionMappings),
+				types.WithSchemaUnmanagedStructs(resolver.UnmanagedStructs()),
 			)
 		} else {
 			schema, err = types.BuildSchema(classes, registry)

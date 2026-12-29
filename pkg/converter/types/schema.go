@@ -11,9 +11,10 @@ const tbgRewardFieldName = "RewardUniqueIdByIndex"
 
 // Schema is the normalized, target-neutral input consumed by generators.
 type Schema struct {
-	Declarations []*Declaration
-	Roots        []string
-	definitions  map[string]*TypeDefinition
+	Declarations          []*Declaration
+	Roots                 []string
+	definitions           map[string]*TypeDefinition
+	selectedBaseReferrers map[string]string // base QualifiedName -> referencing selected class QualifiedName
 }
 
 // TypeDefinition is immutable type metadata used for cross-reference resolution.
@@ -31,6 +32,7 @@ type TypeDefinition struct {
 	HasSerializableMembers bool
 	IsMemoryPackable       bool
 	IsMemoryPackUnion      bool
+	IsMemoryPackOpaque     bool
 	Converter              ConverterKind
 	EnumValues             []EnumValue
 }
@@ -110,6 +112,7 @@ type schemaBuildConfig struct {
 	memoryPack        bool
 	roots             []string
 	namespaceMappings map[string]string
+	unmanagedStructs  map[string]bool
 }
 
 // WithMemoryPackSchema enables MemoryPack member ordering, backing-field
@@ -132,6 +135,22 @@ func WithSchemaRoots(roots []string) SchemaOption {
 func WithSchemaNamespaceMappings(mappings map[string]string) SchemaOption {
 	return func(c *schemaBuildConfig) {
 		c.namespaceMappings = mappings
+	}
+}
+
+// WithSchemaUnmanagedStructs supplies a precomputed unmanaged struct classification
+// map (such as from Resolver.UnmanagedStructs) to avoid rescanning the registry.
+func WithSchemaUnmanagedStructs(unmanaged map[string]bool) SchemaOption {
+	return func(c *schemaBuildConfig) {
+		if unmanaged == nil {
+			c.unmanagedStructs = nil
+			return
+		}
+		cloned := make(map[string]bool, len(unmanaged))
+		for k, v := range unmanaged {
+			cloned[k] = v
+		}
+		c.unmanagedStructs = cloned
 	}
 }
 
@@ -183,7 +202,11 @@ func BuildSchemaWithOptions(classes []*ClassInfo, registry *Registry, options ..
 	)
 	if cfg.memoryPack {
 		customFormatterAttrs = collectCustomFormatterAttributeTypes(registry, cfg.namespaceMappings)
-		unmanaged = computeUnmanagedStructs(registry, cfg.namespaceMappings, customFormatterAttrs)
+		if cfg.unmanagedStructs != nil {
+			unmanaged = cfg.unmanagedStructs
+		} else {
+			unmanaged = computeUnmanagedStructs(registry, cfg.namespaceMappings, customFormatterAttrs)
+		}
 	}
 
 	declarations := make(map[string]*Declaration, len(classes))
@@ -244,10 +267,16 @@ func BuildSchemaWithOptions(classes []*ClassInfo, registry *Registry, options ..
 			HasSerializableMembers: class.HasSerializableMembers(),
 			IsMemoryPackable:       class.IsMemoryPackable,
 			IsMemoryPackUnion:      len(class.MemoryPackUnions) > 0,
+			IsMemoryPackOpaque:     isMemoryPackOpaque(class, registry, cfg.namespaceMappings, customFormatterAttrs),
 			Converter:              converter,
 			EnumValues:             append([]EnumValue(nil), class.EnumValues...),
 		}
 		definitions[definition.QualifiedName()] = definition
+	}
+
+	var selectedBaseReferrers map[string]string
+	if cfg.memoryPack {
+		selectedBaseReferrers = collectSelectedBaseReferrers(classes, registry, cfg.namespaceMappings)
 	}
 
 	resolvedRoots := make([]string, 0, len(cfg.roots))
@@ -268,7 +297,73 @@ func BuildSchemaWithOptions(classes []*ClassInfo, registry *Registry, options ..
 		}
 		return nil, fmt.Errorf("build schema: root type %q not found in registry", root)
 	}
-	return &Schema{Declarations: ordered, Roots: resolvedRoots, definitions: definitions}, nil
+	return &Schema{
+		Declarations:          ordered,
+		Roots:                 resolvedRoots,
+		definitions:           definitions,
+		selectedBaseReferrers: selectedBaseReferrers,
+	}, nil
+}
+
+// SelectedBaseReferrer returns the selected declaration qualified name that
+// directly or transitively lists qualifiedName as a non-framework base class or
+// interface, if any.
+func (s *Schema) SelectedBaseReferrer(qualifiedName string) (string, bool) {
+	if s == nil || len(s.selectedBaseReferrers) == 0 {
+		return "", false
+	}
+	ref, ok := s.selectedBaseReferrers[qualifiedName]
+	return ref, ok
+}
+
+func collectSelectedBaseReferrers(
+	classes []*ClassInfo,
+	registry *Registry,
+	namespaceMappings map[string]string,
+) map[string]string {
+	sortedClasses := append([]*ClassInfo(nil), classes...)
+	sort.Slice(sortedClasses, func(i, j int) bool {
+		return qualifiedClassName(sortedClasses[i]) < qualifiedClassName(sortedClasses[j])
+	})
+
+	referrers := make(map[string]string)
+	for _, root := range sortedClasses {
+		if root == nil || root.IsEnum {
+			continue
+		}
+		rootKey := qualifiedClassName(root)
+		visited := make(map[string]bool)
+		var walk func(*ClassInfo)
+		walk = func(cur *ClassInfo) {
+			for _, rawBase := range cur.BaseTypes {
+				expr, err := ParseTypeExpr(rawBase)
+				if err != nil || expr.Kind != TypeNamed {
+					continue
+				}
+				if isMemoryPackFrameworkInterface(expr.Name) {
+					continue
+				}
+				if isGenericCollectionBaseExpr(expr) {
+					continue
+				}
+				target, ok := resolveScopedTarget(registry, expr.Name, cur.Namespace, cur.Usings, cur.Name, namespaceMappings)
+				if !ok {
+					continue
+				}
+				targetKey := qualifiedClassName(target)
+				if _, exists := referrers[targetKey]; !exists {
+					referrers[targetKey] = rootKey
+				}
+				if visited[targetKey] {
+					continue
+				}
+				visited[targetKey] = true
+				walk(target)
+			}
+		}
+		walk(root)
+	}
+	return referrers
 }
 
 // Lookup returns normalized metadata for a fully qualified type name.
@@ -553,6 +648,12 @@ func normalizeMemoryPackDeclaration(
 	}
 
 	rawMembers := collectMemoryPackRawMembers(class, isUnmanaged)
+	if isUnmanaged && len(rawMembers) == 0 {
+		return nil, fmt.Errorf(
+			"normalize unmanaged struct %s: zero-field unmanaged struct is not supported",
+			qualifiedClassName(class),
+		)
+	}
 	members := make([]Member, 0, len(rawMembers))
 	for _, raw := range rawMembers {
 		if raw.hasOrder {
@@ -582,6 +683,16 @@ func normalizeMemoryPackDeclaration(
 		expression, err := ParseTypeExpr(raw.sourceType)
 		if err != nil {
 			return nil, fmt.Errorf("normalize member %s.%s type %q: %w", qualifiedClassName(class), raw.name, raw.sourceType, err)
+		}
+		if isUnmanaged {
+			if _, isNullable := unwrapNullableExpr(expression); isNullable {
+				return nil, fmt.Errorf(
+					"normalize unmanaged struct %s.%s: unsupported nullable field %q",
+					qualifiedClassName(class),
+					raw.name,
+					raw.sourceType,
+				)
+			}
 		}
 		member := Member{
 			Name:       raw.name,
@@ -657,6 +768,46 @@ func partitionMemoryPackMembers(class *ClassInfo, isUnmanaged bool) ([]memoryPac
 
 	for _, field := range class.Fields {
 		if isNonInstanceMember(field.Modifiers) {
+			continue
+		}
+		if isUnmanaged {
+			if field.IsBackingField {
+				if prop, ok := propsByName[field.BackingPropertyName]; ok {
+					consumedProps[prop.Name] = true
+					sourceType := prop.Type
+					if sourceType == "" {
+						sourceType = field.Type
+					}
+					fieldMembers = append(fieldMembers, memoryPackRawMember{
+						name:         prop.Name,
+						sourceType:   sourceType,
+						declOrder:    field.DeclOrder,
+						isGetOnly:    !prop.HasSetter,
+						jsonIgnore:   prop.JsonIgnore,
+						explicitWire: prop.JsonName,
+					})
+					continue
+				}
+				name := field.BackingPropertyName
+				if name == "" {
+					name = field.Name
+				}
+				fieldMembers = append(fieldMembers, memoryPackRawMember{
+					name:         name,
+					sourceType:   field.Type,
+					declOrder:    field.DeclOrder,
+					jsonIgnore:   field.JsonIgnore,
+					explicitWire: field.JsonName,
+				})
+				continue
+			}
+			fieldMembers = append(fieldMembers, memoryPackRawMember{
+				name:         field.Name,
+				sourceType:   field.Type,
+				declOrder:    field.DeclOrder,
+				jsonIgnore:   field.JsonIgnore,
+				explicitWire: field.JsonName,
+			})
 			continue
 		}
 		if field.IsBackingField {
@@ -1006,6 +1157,16 @@ func isMemoryPackVisible(modifiers []string, mpInclude bool) bool {
 	return false
 }
 
+func unwrapNullableExpr(expr TypeExpr) (TypeExpr, bool) {
+	if expr.Kind == TypeNullable && expr.Element != nil {
+		return *expr.Element, true
+	}
+	if expr.Kind == TypeNamed && (expr.Name == "Nullable" || expr.Name == "System.Nullable") && len(expr.Arguments) == 1 {
+		return expr.Arguments[0], true
+	}
+	return TypeExpr{}, false
+}
+
 func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]string, customFormatterAttrs map[string]bool) map[string]bool {
 	memo := make(map[string]bool)
 	visiting := make(map[string]bool)
@@ -1014,22 +1175,16 @@ func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]st
 	var isTypeExprUnmanaged func(expr TypeExpr, currentNamespace string, usings []string, currentClass string) bool
 
 	isTypeExprUnmanaged = func(expr TypeExpr, currentNamespace string, usings []string, currentClass string) bool {
+		if inner, ok := unwrapNullableExpr(expr); ok {
+			return isTypeExprUnmanaged(inner, currentNamespace, usings, currentClass)
+		}
 		if expr.Kind != TypeNamed || len(expr.Arguments) > 0 {
 			return false
 		}
 		if isUnmanagedPrimitiveType(expr.Name) || isUnityBuiltinType(expr.Name) {
 			return true
 		}
-		var (
-			target *ClassInfo
-			ok     bool
-		)
-		if currentClass != "" {
-			target, ok = resolveUnionTarget(registry, currentClass+"_"+expr.Name, currentNamespace, usings, namespaceMappings)
-		}
-		if !ok {
-			target, ok = resolveUnionTarget(registry, expr.Name, currentNamespace, usings, namespaceMappings)
-		}
+		target, ok := resolveScopedTarget(registry, expr.Name, currentNamespace, usings, currentClass, namespaceMappings)
 		if !ok {
 			return false
 		}
@@ -1071,33 +1226,8 @@ func computeUnmanagedStructs(registry *Registry, namespaceMappings map[string]st
 				if isNonInstanceMember(field.Modifiers) {
 					continue
 				}
-				if field.MemoryPackIgnore || field.MemoryPackInclude ||
-					field.HasMemoryPackOrder || field.MemoryPackCustomFormatter != "" {
-					result = false
-					break
-				}
-				if _, ok := findCustomFormatterAttribute(field.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
-					result = false
-					break
-				}
 				expr, err := ParseTypeExpr(field.Type)
 				if err != nil || !isTypeExprUnmanaged(expr, class.Namespace, class.Usings, class.Name) {
-					result = false
-					break
-				}
-			}
-		}
-		if result {
-			for _, prop := range class.Properties {
-				if isNonInstanceMember(prop.Modifiers) {
-					continue
-				}
-				if prop.MemoryPackIgnore || prop.MemoryPackInclude ||
-					prop.HasMemoryPackOrder || prop.MemoryPackCustomFormatter != "" {
-					result = false
-					break
-				}
-				if _, ok := findCustomFormatterAttribute(prop.Attributes, class.Namespace, class.Usings, registry, namespaceMappings, customFormatterAttrs); ok {
 					result = false
 					break
 				}
