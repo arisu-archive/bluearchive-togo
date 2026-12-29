@@ -122,9 +122,9 @@ func resolveExistingPath(path string) (string, error) {
 		return "", err
 	}
 
-	resolved, err := evalSymlinksIfNeeded(existing)
+	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("evaluate links in existing path %q: %w", existing, err)
 	}
 	for _, part := range slices.Backward(missing) {
 		resolved = filepath.Join(resolved, part)
@@ -150,24 +150,5 @@ func splitExistingAncestor(absPath string) (string, []string, error) {
 		}
 		missing = append(missing, filepath.Base(existing))
 		existing = parent
-	}
-}
-
-func evalSymlinksIfNeeded(existing string) (string, error) {
-	for component := existing; ; component = filepath.Dir(component) {
-		info, err := os.Lstat(component)
-		if err != nil {
-			return "", fmt.Errorf("inspect path component %q: %w", component, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			resolved, err := filepath.EvalSymlinks(existing)
-			if err != nil {
-				return "", fmt.Errorf("evaluate links in existing path %q: %w", existing, err)
-			}
-			return resolved, nil
-		}
-		if filepath.Dir(component) == component {
-			return existing, nil
-		}
 	}
 }
